@@ -1,8 +1,10 @@
-// The OSM importer against a real MySQL. Skipped unless TEST_DATABASE_URL is set.
+// The OSM, neighborhood and opening hours importers against a real MySQL. Skipped unless TEST_DATABASE_URL is set.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { createApp } from "../src/app.ts";
+import { assignNeighborhoods, importNeighborhoods, type Neighborhood } from "../src/neighborhoods.ts";
+import { syncOpeningHours } from "../src/openingHours.ts";
 import type { Station } from "../src/osm.ts";
 import type { StationSummary } from "../src/routes/stations.ts";
 import { readColumns } from "../src/schema.ts";
@@ -133,5 +135,111 @@ describe("OSM import", { skip }, () => {
     assert.deepEqual(pond, {
       name: "Bottle filler at Jamaica Pond", lat: 42.3163, lng: -71.1213, bottleFiller: true, fountain: true, seasonal: true,
     });
+  });
+});
+
+// A rectangle as a one-polygon GeoJSON MultiPolygon (longitude first, counterclockwise).
+const box = (west: number, south: number, east: number, north: number): Neighborhood["boundary"] => ({
+  type: "MultiPolygon",
+  coordinates: [[[[west, south], [east, south], [east, north], [west, north], [west, south]]]],
+});
+
+describe("neighborhood import", { skip }, () => {
+  let pool: Pool;
+  let db: PoolConnection;
+  const rows = async (sql: string) => (await db.query<RowDataPacket[]>(sql))[0];
+  const idOf = async (name: string) => (await rows(`SELECT neighborhood_id FROM neighborhood WHERE name = '${name}'`))[0].neighborhood_id;
+
+  // Its own copy of the ten stations, since the OSM tests above move some of base's.
+  const stations = Array.from({ length: 10 }, (_, i) => station(15_000_000_000 + i));
+  stations[0] = { ...stations[0], name: "Bottle filler at Jamaica Pond", lat: 42.3163, lng: -71.1213 };
+  // The Jamaica Pond station is in the first; stations 1-5 are in the second, 6-9 in neither.
+  const pond: Neighborhood = { name: "Jamaica Plain", population: 41_012, populationYear: 2020, boundary: box(-71.13, 42.31, -71.11, 42.32) };
+  const east: Neighborhood = { name: "Eastside", population: null, populationYear: null, boundary: box(-71.0995, 42.3, -71.0945, 42.31) };
+
+  before(async () => {
+    pool = await resetTestDatabase("station-tables.sql");
+    db = await pool.getConnection();
+    await importStations(db, stations);
+  });
+  after(async () => {
+    db?.release();
+    await pool?.end();
+  });
+
+  it("adds neighborhoods with their outline and population", async () => {
+    assert.deepEqual(await importNeighborhoods(db, [pond, east]), { added: 2, changed: 0, unchanged: 0 });
+    const [row] = await rows(`
+      SELECT name, population, population_year, ST_SRID(boundary) AS srid,
+             ST_Contains(boundary, ST_GeomFromText('POINT(42.3163 -71.1213)', 4326)) AS has_pond
+        FROM neighborhood WHERE name = 'Jamaica Plain'`);
+    assert.deepEqual({ ...row }, { name: "Jamaica Plain", population: 41_012, population_year: 2020, srid: 4326, has_pond: 1 });
+  });
+
+  it("changes nothing when run again with the same data", async () => {
+    assert.deepEqual(await importNeighborhoods(db, [pond, east]), { added: 0, changed: 0, unchanged: 2 });
+  });
+
+  it("puts each location in the neighborhood its point is in", async () => {
+    assert.deepEqual(await assignNeighborhoods(db), { inNeighborhood: 6, outside: 4, changed: 6 });
+    const [row] = await rows("SELECT neighborhood_id FROM location WHERE name = 'Bottle filler at Jamaica Pond'");
+    assert.equal(row.neighborhood_id, await idOf("Jamaica Plain"));
+    assert.deepEqual(await assignNeighborhoods(db), { inNeighborhood: 6, outside: 4, changed: 0 });
+  });
+
+  it("updates a changed outline or population in place and moves locations with it", async () => {
+    const id = await idOf("Eastside");
+    // Now only stations 1 and 2 are inside.
+    const smaller = { ...east, population: 900, populationYear: 2020, boundary: box(-71.0995, 42.3, -71.0975, 42.31) };
+    assert.deepEqual(await importNeighborhoods(db, [pond, smaller]), { added: 0, changed: 1, unchanged: 1 });
+    assert.equal(await idOf("Eastside"), id);
+    assert.equal((await rows("SELECT population FROM neighborhood WHERE name = 'Eastside'"))[0].population, 900);
+    assert.deepEqual(await assignNeighborhoods(db), { inNeighborhood: 3, outside: 7, changed: 3 });
+  });
+});
+
+describe("opening hours sync", { skip }, () => {
+  let pool: Pool;
+  let db: PoolConnection;
+  const rows = async (sql: string) => (await db.query<RowDataPacket[]>(sql))[0];
+  const hoursOf = async (osmId: number) =>
+    (await rows(`
+      SELECT h.day_of_week AS day, h.open_time AS open, h.close_time AS close, h.is_24h
+        FROM opening_hours h JOIN location l USING (location_id)
+       WHERE l.osm_id = ${osmId} ORDER BY h.day_of_week`)).map((r) => ({ ...r }));
+
+  const weekdays = station(16_000_000_001, { openingHours: "Mo-Fr 08:00-17:00" });
+  const sunset = station(16_000_000_002, { openingHours: "sunrise-sunset" });
+  const always = station(16_000_000_003);
+
+  before(async () => {
+    pool = await resetTestDatabase("station-tables.sql");
+    db = await pool.getConnection();
+    await importStations(db, [weekdays, sunset, always]);
+  });
+  after(async () => {
+    db?.release();
+    await pool?.end();
+  });
+
+  it("writes a row per open day for hours that fit the table, and none for the rest", async () => {
+    assert.deepEqual(await syncOpeningHours(db), { parsed: 1, unparsed: 1, changed: 1 });
+    assert.deepEqual(await hoursOf(weekdays.osmId), [2, 3, 4, 5, 6].map((day) => ({ day, open: "08:00:00", close: "17:00:00", is_24h: 0 })));
+    assert.deepEqual(await hoursOf(sunset.osmId), []);
+    assert.deepEqual(await syncOpeningHours(db), { parsed: 1, unparsed: 1, changed: 0 });
+  });
+
+  it("replaces the rows when the hours text changes", async () => {
+    await importStations(db, [{ ...weekdays, openingHours: "24/7" }, sunset, always]);
+    assert.deepEqual(await syncOpeningHours(db), { parsed: 1, unparsed: 1, changed: 1 });
+    assert.deepEqual(await hoursOf(weekdays.osmId), [1, 2, 3, 4, 5, 6, 7].map((day) => ({ day, open: null, close: null, is_24h: 1 })));
+  });
+
+  it("leaves the hours of user-submitted locations alone", async () => {
+    await db.query(`INSERT INTO location (name, coords, source, is_active, created_at)
+                    VALUES ('Sub', ST_GeomFromText('POINT(42.35 -71.06)', 4326), 'user_submission', TRUE, NOW())`);
+    await db.query("INSERT INTO opening_hours (location_id, day_of_week, open_time, close_time) VALUES (LAST_INSERT_ID(), 2, '09:00', '17:00')");
+    assert.equal((await syncOpeningHours(db)).changed, 0);
+    assert.equal((await rows("SELECT COUNT(*) AS n FROM opening_hours h JOIN location l USING (location_id) WHERE l.source = 'user_submission'"))[0].n, 1);
   });
 });

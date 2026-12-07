@@ -11,6 +11,7 @@
     "start": "tsx src/index.ts",
     "db:check": "tsx scripts/db-check.ts",
     "import:osm": "tsx scripts/import-osm.ts",
+    "import:neighborhoods": "tsx scripts/import-neighborhoods.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts"
   },

@@ -20,12 +20,12 @@ const elements: OverpassElement[] = [
   { type: "node", id: 101, lat: 42.3163, lon: -71.1213, tags: { amenity: "drinking_water", bottle: "yes", fountain: "bubbler", seasonal: "yes" } },
   area(1, { name: "America/New_York Timezone", boundary: "timezone" }, box(42.31, -71.13, 42.32, -71.11)),
   area(2, { name: "Boston", boundary: "administrative", admin_level: "8" }, box(42.31, -71.13, 42.32, -71.11)),
-  area(3, { name: "Emerald Necklace", leisure: "park" }, box(42.2, -71.2, 42.4, -71.0)),
-  area(4, { name: "Jamaica Pond", leisure: "park" }, box(42.30, -71.13, 42.33, -71.10)),
+  area(3, { name: "Emerald Necklace", leisure: "park", opening_hours: "05:00-23:00" }, box(42.2, -71.2, 42.4, -71.0)),
+  area(4, { name: "Jamaica Pond", leisure: "park", opening_hours: "06:00-23:30" }, box(42.30, -71.13, 42.33, -71.10)),
   street(5, "Jamaicaway", [[42.3160, -71.1220], [42.3170, -71.1200]]),
 
   { type: "node", id: 102, lat: 42.3700, lon: -71.0200, tags: { amenity: "drinking_water" } },
-  area(6, { name: "Departures Level", indoor: "level" }, box(42.369, -71.021, 42.371, -71.019)),
+  area(6, { name: "Departures Level", indoor: "level", opening_hours: "04:00-23:00" }, box(42.369, -71.021, 42.371, -71.019)),
   area(7, { name: "Logan International Airport", aeroway: "aerodrome" }, box(42.35, -71.04, 42.39, -70.99)),
   area(8, { name: "Terminal E", aeroway: "terminal", building: "yes" }, box(42.368, -71.022, 42.372, -71.018)),
 
@@ -34,7 +34,7 @@ const elements: OverpassElement[] = [
   street(10, "Tremont Street", [[42.3549, -71.0650], [42.3551, -71.0630]]),
 
   { type: "node", id: 104, lat: 42.3170, lon: -71.1180, tags: { amenity: "drinking_water", name: " Perkins & Jamaicaway fountain ", seasonal: "no", opening_hours: "24/7" } },
-  area(11, { name: "Jamaica Pond", leisure: "park" }, box(42.30, -71.13, 42.33, -71.10)),
+  area(11, { name: "Jamaica Pond", leisure: "park", opening_hours: "06:00-23:30" }, box(42.30, -71.13, 42.33, -71.10)),
 
   { type: "way", id: 105, center: { lat: 42.3500, lon: -71.0700 }, tags: { amenity: "cafe", "drinking_water:refill": "yes", name: "Corner Cafe", "addr:housenumber": "12", "addr:street": "Main Street" } },
 
@@ -64,6 +64,13 @@ describe("parseStations", () => {
   it("keeps a station's own OSM name and hours", () => {
     assert.equal(byId.get(104)!.name, "Perkins & Jamaicaway fountain");
     assert.equal(byId.get(104)!.openingHours, "24/7");
+  });
+
+  it("takes the hours of the smallest place around it that has some, unless it has its own", () => {
+    assert.equal(byId.get(101)!.openingHours, "06:00-23:30"); // Jamaica Pond, not the whole Emerald Necklace
+    assert.equal(byId.get(104)!.openingHours, "24/7");
+    assert.equal(byId.get(102)!.openingHours, null); // only the indoor level has hours
+    assert.equal(byId.get(103)!.openingHours, null);
   });
 
   it("says just what it is when nothing named is nearby", () => {

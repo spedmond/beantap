@@ -55,6 +55,7 @@ export type Station = {
   lat: number;
   lng: number;
   address: string | null;
+  /** Its own opening_hours, else those of the smallest named place around it (a park, a library). */
   openingHours: string | null;
   bottleFiller: boolean;
   fountain: boolean;
@@ -142,7 +143,7 @@ export function parseStations(response: OverpassResponse): Station[] {
       lat: point.lat,
       lng: point.lon,
       address: street || null,
-      openingHours: tags.opening_hours?.trim() || null,
+      openingHours: tags.opening_hours?.trim() || placeHours(areas),
       bottleFiller,
       fountain: tags.amenity === "drinking_water" && tags.fountain !== "bottle_refill",
       seasonal: tags.seasonal !== undefined && tags.seasonal !== "no",
@@ -179,6 +180,18 @@ function stationName(kind: string, point: LatLon, areas: OverpassElement[], stre
     if (!nearest || distance < nearest.distance) nearest = { name: street.tags!.name, distance };
   }
   return nearest ? `${kind} near ${nearest.name}` : kind;
+}
+
+/** A fountain inside a park or library can only be used while that place is open. */
+function placeHours(areas: OverpassElement[]): string | null {
+  let place: { hours: string; size: number } | undefined;
+  for (const area of areas) {
+    const hours = area.tags?.opening_hours?.trim();
+    if (!area.bounds || !hours || !isPlace(area.tags)) continue;
+    const size = boxSize(area.bounds);
+    if (!place || size < place.size) place = { hours, size };
+  }
+  return place?.hours ?? null;
 }
 
 /** Bounding-box area in squared degrees of latitude: only used to compare places. */

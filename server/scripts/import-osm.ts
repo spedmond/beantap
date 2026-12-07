@@ -4,6 +4,9 @@
 //   npm run import:osm -- --dry-run    download and show what would be imported (no database needed)
 //   npm run import:osm -- --cached     reuse data/osm-stations.json from the last download
 //
+// It also fills opening_hours from the hours text, and, once npm run import:neighborhoods has run,
+// records which neighborhood each station is in.
+//
 // Every download is saved to data/osm-stations.json, so the same stations can go into another
 // database later (RDS after your laptop, say) without asking Overpass again.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,6 +17,8 @@ import { loadConfig, loadEnvFile, serverDir } from "../src/config.ts";
 import { connectionOptions } from "../src/db.ts";
 import { explainDbError } from "../src/dbErrors.ts";
 import { fetchOverpass, parseStations, STATIONS_QUERY, type Station } from "../src/osm.ts";
+import { assignNeighborhoods, NEIGHBORHOOD_COLUMNS } from "../src/neighborhoods.ts";
+import { HOURS_COLUMNS, syncOpeningHours } from "../src/openingHours.ts";
 import { checkTables, describeProblems, readColumns } from "../src/schema.ts";
 import { importStations, STATION_COLUMNS, textLimits } from "../src/stationImport.ts";
 
@@ -55,7 +60,7 @@ function summarize({ stations, osmDataAsOf }: Snapshot) {
   const count = (test: (s: Station) => boolean) => stations.filter(test).length;
   console.log(`\n${stations.length} stations (OpenStreetMap data as of ${osmDataAsOf ?? "unknown"})`);
   console.log(`  ${count((s) => s.bottleFiller)} with a bottle filler, ${count((s) => s.fountain)} drinking fountains`);
-  console.log(`  ${count((s) => s.seasonal)} seasonal (shut off in winter), ${count((s) => s.openingHours !== null)} with opening hours`);
+  console.log(`  ${count((s) => s.seasonal)} seasonal (shut off in winter), ${count((s) => s.openingHours !== null)} with opening hours (their own or their park's)`);
   console.log(`  e.g. ${stations.slice(0, 3).map((s) => s.name).join("; ")}\n`);
 }
 
@@ -90,6 +95,23 @@ async function main() {
       `Imported into ${database}: ${result.added} added, ${result.changed} updated, ${result.unchanged} unchanged, ` +
         `${result.deactivated} marked inactive (no longer in OpenStreetMap).`,
     );
+
+    // New stations get a neighborhood once npm run import:neighborhoods has filled that table.
+    if (checkTables(columns, NEIGHBORHOOD_COLUMNS).every((check) => check.status === "ok")) {
+      const assigned = await assignNeighborhoods(connection);
+      if (assigned.inNeighborhood) {
+        console.log(`Neighborhoods: ${assigned.inNeighborhood} locations in one, ${assigned.outside} outside (${assigned.changed} changed).`);
+      }
+    }
+
+    // opening_hours gets one row per day for hours that fit it; the rest stay as text in opening_hours_raw.
+    if (checkTables(columns, HOURS_COLUMNS).every((check) => check.status === "ok")) {
+      const hours = await syncOpeningHours(connection);
+      console.log(
+        `Opening hours: ${hours.parsed} locations with hours by day, ${hours.unparsed} kept as text only ` +
+          `(e.g. sunrise-sunset) (${hours.changed} changed).`,
+      );
+    }
   } finally {
     await connection.end();
   }

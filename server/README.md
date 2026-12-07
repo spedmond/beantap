@@ -34,7 +34,7 @@ npm run dev               # http://localhost:3000, restarts when you edit a file
    add an inbound rule: type *MySQL/Aurora*, source *My IP*. Each teammate adds their own IP. Never
    use `0.0.0.0/0`.
 3. **Allow stored programs.** RDS → Parameter groups → *Create*, using the same family as your
-   database (e.g. `mysql8.0`). Edit it and set:
+   database (e.g. `mysql8.4`). Edit it and set:
    - `log_bin_trust_function_creators` = `1`. Without it, `CREATE FUNCTION` and `CREATE TRIGGER`
      fail with error 1419, because RDS's master user lacks SUPER and backups turn on binary logging.
    - `event_scheduler` = `ON`, for the daily cleanup event.
@@ -68,8 +68,8 @@ again after 7 days) and delete it after the semester.
 
 ## Tables the API needs
 
-Names and columns the API reads and writes. The team's DDL can add more columns; `db:check`
-reports any of these that are missing.
+Names and columns the API and the import scripts read and write. The team's DDL can add more
+columns; `db:check` reports any missing from the four the API uses.
 
 | Table | Columns | Notes |
 | --- | --- | --- |
@@ -77,6 +77,8 @@ reports any of these that are missing.
 | `session` | `token_hash` CHAR(64) PK, `user_id` INT, `created_at` DATETIME, `expires_at` DATETIME | Added to BeanTap.sql (not in the Checkpoint 2 report). FK `user_id` → `user` ON DELETE CASCADE. |
 | `location` | `location_id` INT AUTO_INCREMENT, `osm_type`, `osm_id` BIGINT, `name`, `coords` POINT SRID 4326, `address`, `opening_hours_raw`, `source` ENUM('osm','user_submission'), `is_active`, `created_at` DATETIME | Written by `import:osm`. OSM ids are past 2³¹, so `osm_id` must be BIGINT. |
 | `water_station` | `location_id` INT PK, `bottle_filler`, `fountain`, `seasonal` | Written by `import:osm`. |
+| `opening_hours` | `location_id`, `day_of_week`, `open_time`, `close_time`, `is_24h` | Written by `import:osm` (see [Opening hours](#opening-hours)). Only the importer uses it. |
+| `neighborhood` | `neighborhood_id`, `name`, `boundary`, `population`, `population_year`, plus `location.neighborhood_id` | Written by `import:neighborhoods`. Only the importers use it. |
 
 **Use lowercase table names** (`location`, not `LOCATION`). MySQL on a Mac ignores the case, but
 RDS runs on Linux, where `LOCATION` and `location` are different tables and the API's queries
@@ -99,7 +101,8 @@ one to three minutes, and is saved to `data/osm-stations.json`. The public Overp
 often busy, and the script waits and retries when it is.
 
 As of December 2026, Boston has 152 stations in OpenStreetMap. 56 have a bottle filler and 13 are
-seasonal. None has opening hours, and none is a business offering refills.
+seasonal. None has opening hours of its own, 22 are inside a park, library or station that does, and
+none is a business offering refills.
 
 **What goes where**
 
@@ -108,7 +111,7 @@ seasonal. None has opening hours, and none is a business offering refills.
 | `location.name` | The station's `name`, if it has one (1 of 152 does). Otherwise a description: *Bottle filler at Jamaica Pond* (the smallest named park, building or terminal it's in), else *Drinking fountain near Tremont Street* (the nearest named street within 60 m). |
 | `location.coords` | The point (a building's center for a refill business) |
 | `location.address` | `addr:housenumber` + `addr:street` (fountains rarely have one) |
-| `location.opening_hours_raw` | `opening_hours`, unchanged |
+| `location.opening_hours_raw` | The station's `opening_hours`, unchanged. If it has none, those of the smallest named place it's in (a fountain in a park is usable only while the park is open). |
 | `location.source`, `is_active` | `'osm'`, `TRUE` |
 | `water_station.bottle_filler` | `bottle=yes`, `fountain=bottle_refill` or `drinking_water:refill=yes` |
 | `water_station.fountain` | `amenity=drinking_water`, unless it's `fountain=bottle_refill` |
@@ -123,9 +126,57 @@ location back to active, so one turned off by "missing" reports stays off. It ch
 the download has fewer than 80% of the active stations, since that's more likely a failed download
 than a mass removal. Everything happens in one transaction.
 
-**Not filled in yet:**
-- `neighborhood_id` stays NULL until the Analyze Boston boundaries are loaded.
-- OPENING_HOURS stays empty because no station in Boston has opening hours in OSM.
+After writing the stations, it also fills `opening_hours` (below) and, once the neighborhoods are
+loaded, sets each location's `neighborhood_id`.
+
+### Opening hours
+
+`opening_hours` gets one row per open day, parsed from `opening_hours_raw`, for every OSM location
+whose hours fit the table exactly. 9 stations do (61 rows). The other 13 with hours say
+`sunrise-sunset`, which a TIME column can't hold, so only `opening_hours_raw` has them, as the
+Checkpoint 2 report planned.
+
+| Column | Meaning |
+| --- | --- |
+| `day_of_week` | 1 = Sunday … 7 = Saturday, the same as MySQL's `DAYOFWEEK()` |
+| `open_time`, `close_time` | `close_time` earlier than `open_time` means it closes after midnight. `24:00:00` means midnight at the end of the day. |
+| `is_24h` | Open all day; both times are NULL |
+
+A location with some rows is closed on the days that have none. A location with no rows has
+unknown hours (most fountains: treat them as always open). The parser reads the common forms
+(`24/7`, `06:00-23:30`, `Mo-Fr 07:00-19:00; Sa,Su 09:00-17:00`, `Su off`) and skips anything with
+months, sunrise or sunset, two time spans in one day, or comments. Holiday rules (`PH off`) are
+ignored. Each run makes the rows match `opening_hours_raw` again and leaves user-submitted locations'
+rows alone.
+
+## Load neighborhoods from Analyze Boston
+
+```sh
+npm run import:neighborhoods -- --dry-run   # download and show what would be imported; no database needed
+npm run import:neighborhoods                # download, then write to the database in .env
+npm run import:neighborhoods -- --cached    # write the last download again
+```
+
+Fills `neighborhood` with Boston's 26 neighborhoods, then sets `location.neighborhood_id` by
+checking which outline each station's point is in (`ST_Contains`). All 152 stations land in one. The
+download is saved to `data/boston-neighborhoods.json`. Both sources are public domain (PDDL).
+
+| Column | From |
+| --- | --- |
+| `name`, `boundary` | [Boston Neighborhood Boundaries](https://data.boston.gov/dataset/bpda-neighborhood-boundaries), rounded to 6 decimal places (about 10 cm). Single polygons are stored as one-polygon MULTIPOLYGONs. |
+| `population`, `population_year` | [Historical Boston Population Estimates, Neighborhood Level](https://data.boston.gov/dataset/historical-boston-population-estimates-1950-2020-neighborhood-level): the City Planning Department's 2020 figures, rounded |
+
+The population figures are the City's 2020 estimates, built from Census data, not the Census count
+itself: they add up to 699,896, while the 2020 Census counted 675,647 people in Boston. The City
+counts Bay Village, the Leather District and the Harbor Islands with their neighbors, so those three
+have a NULL population.
+
+8 of the 26 outlines fail `ST_IsValid` (spots where the City's outline touches itself). `ST_Contains`
+and `ST_Area` give the right answers for them; functions that build new shapes, such as
+`ST_Union`, may not.
+
+Running it again updates neighborhoods by name and keeps their ids. `import:osm` assigns
+neighborhoods to new stations, so run this one first on a fresh database.
 
 The data is © OpenStreetMap contributors under the [ODbL](https://www.openstreetmap.org/copyright),
 and both apps must show that credit.

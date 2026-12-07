@@ -19,8 +19,9 @@ node build.mjs
 
 The map is real: MapLibre with OpenFreeMap's free tiles (no API key), showing the stations from
 the database. Route planning, MBTA search, the stats page, opening hours and
-availability are still illustrative or missing. Demo reports, reviews, favorites, account state
-and moderation decisions reset when the page reloads. Enter sample credentials only.
+availability are still illustrative or missing. Accounts are real (sign up, log in, sign out, and
+staying signed in across reloads). Demo reports, reviews, favorites and moderation decisions reset
+when the page reloads.
 
 ## Backend connection points
 
@@ -32,7 +33,7 @@ and moderation decisions reset when the page reloads. Enter sample credentials o
 | Walking route and MBTA | `route` and `transit` form branches | Not linked yet (shows a notice). Route geometry and search radius, or stop ID and radius |
 | Reports and reviews | `report` form branch | Create a report or a review using the location ID |
 | Favorite stations | `favorite` and `remove` click branches | Read, add, or remove a user's saved locations |
-| Account and password reset | `login`, `signup`, `reset` form branches | Account auth, reset request and authenticated history |
+| Account | `signIn`, `signOut`, `loadUser`, `accountView` | **Linked** to `POST /api/auth/signup`, `/login`, `/logout` and `GET /api/me` (login cookie). Still needed: password reset (needs email sending) and the account's own reports, reviews and favorites |
 | Analytics | `statsView` | Coverage and recent broken-report rankings |
 | New location and moderation | `suggest`, `moderate` branches | Pending submissions, approval and merge by location ID |
 

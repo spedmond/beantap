@@ -1,10 +1,20 @@
 -- TEST-ONLY STAND-IN. This is not the project schema.
--- The team writes the real DDL by hand. These two tables exist only so the OSM importer's tests can
--- run, and contain just the columns the importer reads and writes (listed in server/README.md).
+-- The team writes the real DDL by hand. These tables exist only so the importers' tests can run,
+-- and contain just the columns the importers read and write (listed in server/README.md).
 -- The tests drop and recreate them in a database whose name ends in _test.
 
+DROP TABLE IF EXISTS opening_hours;
 DROP TABLE IF EXISTS water_station;
 DROP TABLE IF EXISTS location;
+DROP TABLE IF EXISTS neighborhood;
+
+CREATE TABLE neighborhood (
+  neighborhood_id INT AUTO_INCREMENT PRIMARY KEY,
+  name            VARCHAR(100) NOT NULL UNIQUE,
+  boundary        MULTIPOLYGON NOT NULL SRID 4326,
+  population      INT,
+  population_year SMALLINT
+);
 
 CREATE TABLE location (
   location_id       INT AUTO_INCREMENT PRIMARY KEY,
@@ -17,7 +27,9 @@ CREATE TABLE location (
   opening_hours_raw VARCHAR(255),
   source            ENUM('osm', 'user_submission') NOT NULL,
   is_active         BOOLEAN NOT NULL,
-  created_at        DATETIME NOT NULL
+  created_at        DATETIME NOT NULL,
+  neighborhood_id   INT,
+  FOREIGN KEY (neighborhood_id) REFERENCES neighborhood (neighborhood_id) ON DELETE SET NULL
 );
 
 CREATE TABLE water_station (
@@ -25,5 +37,16 @@ CREATE TABLE water_station (
   bottle_filler BOOLEAN NOT NULL,
   fountain      BOOLEAN NOT NULL,
   seasonal      BOOLEAN NOT NULL,
+  FOREIGN KEY (location_id) REFERENCES location (location_id) ON DELETE CASCADE
+);
+
+CREATE TABLE opening_hours (
+  hours_id    INT AUTO_INCREMENT PRIMARY KEY,
+  location_id INT NOT NULL,
+  day_of_week TINYINT NOT NULL,
+  open_time   TIME,
+  close_time  TIME,
+  is_24h      BOOLEAN NOT NULL DEFAULT FALSE,
+  UNIQUE KEY (location_id, day_of_week),
   FOREIGN KEY (location_id) REFERENCES location (location_id) ON DELETE CASCADE
 );

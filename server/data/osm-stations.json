@@ -1,8 +1,8 @@
 {
   "source": "OpenStreetMap via the Overpass API",
   "license": "© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)",
-  "osmDataAsOf": "2026-12-06T18:57:36Z",
-  "downloadedAt": "2026-12-06T19:00:43.148Z",
+  "osmDataAsOf": "2026-12-07T18:22:57Z",
+  "downloadedAt": "2026-12-07T18:29:12.411Z",
   "stations": [
     {
       "osmType": "node",
@@ -35,7 +35,7 @@
       "lat": 42.3596484,
       "lng": -71.0727036,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -47,7 +47,7 @@
       "lat": 42.3570801,
       "lng": -71.0732846,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -59,7 +59,7 @@
       "lat": 42.3561553,
       "lng": -71.0742198,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -71,7 +71,7 @@
       "lat": 42.3560336,
       "lng": -71.0747022,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -83,7 +83,7 @@
       "lat": 42.3545935,
       "lng": -71.079963,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -131,7 +131,7 @@
       "lat": 42.3552883,
       "lng": -71.0702183,
       "address": null,
-      "openingHours": null,
+      "openingHours": "24/7",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -191,7 +191,7 @@
       "lat": 42.3649272,
       "lng": -71.0703437,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -227,7 +227,7 @@
       "lat": 42.3615358,
       "lng": -71.0512123,
       "address": null,
-      "openingHours": null,
+      "openingHours": "24/7",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -431,7 +431,7 @@
       "lat": 42.3529753,
       "lng": -71.0706253,
       "address": null,
-      "openingHours": null,
+      "openingHours": "24/7",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -443,7 +443,7 @@
       "lat": 42.3566295,
       "lng": -71.0745107,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -455,7 +455,7 @@
       "lat": 42.3511937,
       "lng": -71.1002235,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -467,7 +467,7 @@
       "lat": 42.3635565,
       "lng": -71.072759,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -479,7 +479,7 @@
       "lat": 42.3648651,
       "lng": -71.0701022,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -491,7 +491,7 @@
       "lat": 42.3473155,
       "lng": -71.0752539,
       "address": null,
-      "openingHours": null,
+      "openingHours": "Mo-Su 05:00-11:59",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -1019,7 +1019,7 @@
       "lat": 42.3651529,
       "lng": -71.0366347,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -1091,7 +1091,7 @@
       "lat": 42.3515829,
       "lng": -71.0593163,
       "address": null,
-      "openingHours": null,
+      "openingHours": "11:00-19:00",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -1163,7 +1163,7 @@
       "lat": 42.365354,
       "lng": -71.0376579,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -1271,7 +1271,7 @@
       "lat": 42.3414752,
       "lng": -71.0922769,
       "address": null,
-      "openingHours": null,
+      "openingHours": "Mo-Su 06:00-23:30",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": false
@@ -1391,7 +1391,7 @@
       "lat": 42.3086709,
       "lng": -71.1150234,
       "address": null,
-      "openingHours": null,
+      "openingHours": "Mo-We 10:00-18:00; Th 12:00-20:00; Fr,Sa 09:00-17:00",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": false
@@ -1403,7 +1403,7 @@
       "lat": 42.3086741,
       "lng": -71.11501,
       "address": null,
-      "openingHours": null,
+      "openingHours": "Mo-We 10:00-18:00; Th 12:00-20:00; Fr,Sa 09:00-17:00",
       "bottleFiller": true,
       "fountain": false,
       "seasonal": false
@@ -1499,7 +1499,7 @@
       "lat": 42.3645026,
       "lng": -71.0357186,
       "address": null,
-      "openingHours": null,
+      "openingHours": "sunrise-sunset",
       "bottleFiller": false,
       "fountain": true,
       "seasonal": true
@@ -1751,7 +1751,7 @@
       "lat": 42.340368,
       "lng": -71.0983966,
       "address": null,
-      "openingHours": null,
+      "openingHours": "Mo-Su 06:00-23:30",
       "bottleFiller": true,
       "fountain": true,
       "seasonal": true

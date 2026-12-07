@@ -30,7 +30,7 @@ const state = {
     mode: 'Walk',
     route: false,
     transit: '',
-    account: '',
+    user: null,
     rating: 0,
     reportStatus: 'Working',
     saved: new Set(),
@@ -81,6 +81,74 @@ async function loadStations() {
     }
     loading = false;
     render();
+}
+async function loadUser() {
+    try {
+        const response = await fetch('/api/me');
+        if (!response.ok) return;
+        state.user = (await response.json()).user;
+        if (state.view === 'account') render();
+    } catch  {}
+}
+function problem(body, status) {
+    const fields = Object.values(body.fields ?? {}).flat();
+    if (fields.length) return fields.join(' ');
+    if (body.error) return body.error;
+    return status === 429 ? 'Too many attempts. Try again later.' : 'Something went wrong. Try again.';
+}
+async function signIn(form, mode) {
+    const data = new FormData(form);
+    const email = String(data.get('email') ?? '').trim();
+    const password = String(data.get('password') ?? '');
+    const body = mode === 'signup' ? {
+        username: String(data.get('username') ?? '').trim(),
+        email,
+        password
+    } : {
+        email,
+        password
+    };
+    const error = form.querySelector('#form-error');
+    const submit = form.querySelector('button[type=submit]');
+    submit.disabled = true;
+    try {
+        const response = await fetch(`/api/auth/${mode}`, {
+            method: 'POST',
+            headers: {
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify(body)
+        });
+        const result = await response.json().catch(()=>({}));
+        if (!response.ok || !result.user) {
+            error.textContent = problem(result, response.status);
+            error.hidden = false;
+            return;
+        }
+        state.user = result.user;
+        dialog.close();
+        render();
+        notify(mode === 'signup' ? `Welcome, ${result.user.username}! Your account is ready.` : `Signed in as ${result.user.username}.`);
+    } catch  {
+        error.textContent = 'Couldn’t reach the server. Is it running?';
+        error.hidden = false;
+    } finally{
+        submit.disabled = false;
+    }
+}
+async function signOut() {
+    try {
+        const response = await fetch('/api/auth/logout', {
+            method: 'POST'
+        });
+        if (!response.ok && response.status !== 401) throw new Error(`HTTP ${response.status}`);
+        state.user = null;
+        render();
+        notify('Signed out.');
+        main.querySelector('h1')?.focus();
+    } catch  {
+        notify('Couldn’t sign out. Try again.');
+    }
 }
 function locate() {
     if (origin.label === 'you' || !navigator.geolocation) return Promise.resolve();
@@ -198,7 +266,11 @@ function statsView() {
 }
 function accountView() {
     return `<section class="page"><h1>Account</h1><p class="muted">Your reports, reviews, and saved refill stops in one place.</p>
-    <div class="columns"><div class="panel tinted">${state.account ? `<h2>Welcome, ${safe(state.account)}</h2><p>Demo session</p><button data-action="logout">Sign out</button>` : '<h2>Welcome back</h2><p>Try the account screens with sample data.</p><div class="actions"><button class="primary" data-modal="login">Log in</button><button data-modal="signup">Sign up</button></div>'}</div>
+    <div class="columns"><div class="panel tinted">${state.user ? `<h2>Welcome, ${safe(state.user.username)}</h2><p>${safe(state.user.email)}</p>
+        <p class="muted">Member since ${new Date(state.user.createdAt).toLocaleDateString('en-US', {
+        month: 'long',
+        year: 'numeric'
+    })}</p><button data-action="logout">Sign out</button>` : '<h2>Welcome</h2><p>Log in or create an account.</p><div class="actions"><button class="primary" data-modal="login">Log in</button><button data-modal="signup">Sign up</button></div>'}</div>
     <div><div class="panel"><h2>My reports</h2>${state.reports.map((report)=>`<p>${safe(report.name)} · ${chip(report.status)}<br>${safe(report.comment)}</p>`).join('') || '<p class="muted">No reports in this demo session.</p>'}</div>
     <div class="panel"><h2>My reviews</h2>${state.reviews.map((review)=>`<p>${safe(review.name)} · ${review.rating}/5<br>${safe(review.comment)}</p>`).join('') || '<p class="muted">No reviews in this demo session.</p>'}</div>
     <div class="panel"><h2>Saved stations</h2><button data-view="saved">View saved stations</button></div>
@@ -239,7 +311,7 @@ function render() {
     focused = selected?.id ?? 0;
 }
 const options = (values)=>values.map((value)=>`<option>${safe(value)}</option>`).join('');
-const input = (name, label, type = 'text')=>`<label>${label}<input name="${name}" type="${type}" required></label>`;
+const input = (name, label, type = 'text', extra = '')=>`<label>${label}<input name="${name}" type="${type}" required ${extra}></label>`;
 function modalContent(name) {
     switch(name){
         case 'filters':
@@ -320,8 +392,9 @@ function modalContent(name) {
             return [
                 name === 'login' ? 'Welcome back.' : 'Make every refill count.',
                 `<div class="actions"><button type="button" data-modal="login" aria-pressed="${name === 'login'}">Log in</button><button type="button" data-modal="signup" aria-pressed="${name === 'signup'}">Sign up</button></div>
-        <p class="muted">Demo account flow. Use sample details.</p>
-        ${name === 'signup' ? input('username', 'Username') : ''}${input('email', 'Email address', 'email')}${input('password', 'Password', 'password')}
+        ${name === 'signup' ? input('username', 'Username', 'text', 'autocomplete="username" minlength="3" maxlength="30" pattern="[A-Za-z0-9_.\\-]{3,30}" title="3–30 letters, numbers, dots, dashes or underscores"') : ''}
+        ${input('email', 'Email address', 'email', 'autocomplete="email" maxlength="254"')}
+        ${name === 'signup' ? input('password', 'Password (at least 8 characters)', 'password', 'autocomplete="new-password" minlength="8" maxlength="128"') : input('password', 'Password', 'password', 'autocomplete="current-password" maxlength="128"')}
         ${name === 'login' ? '<button type="button" data-modal="reset">Forgot password?</button>' : ''}`,
                 name === 'login' ? 'Log in' : 'Create account'
             ];
@@ -412,8 +485,8 @@ function action(name) {
             else state.saved.add(state.selected);
             break;
         case 'logout':
-            state.account = '';
-            break;
+            signOut();
+            return;
     }
     render();
     const replacement = main.querySelector(`[data-action="${name}"]`);
@@ -530,11 +603,10 @@ dialog.addEventListener('submit', (event)=>{
             break;
         case 'login':
         case 'signup':
-            state.account = value('username') || value('email').split('@')[0];
-            notify('Demo session started.');
-            break;
+            signIn(form, form.dataset.form);
+            return;
         case 'reset':
-            notify('Password reset preview complete. No email sent.');
+            notify('Password reset isn’t linked yet.');
             break;
     }
     render();
@@ -542,3 +614,4 @@ dialog.addEventListener('submit', (event)=>{
 });
 render();
 loadStations();
+loadUser();
