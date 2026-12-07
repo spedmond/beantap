@@ -94,27 +94,77 @@ export async function importNeighborhoods(db: Connection, neighborhoods: Neighbo
 
 export type AssignResult = { inNeighborhood: number; outside: number; changed: number };
 
-/** Sets location.neighborhood_id to the neighborhood each location's point is in (null if none). */
+type Shape = { id: number; polygons: number[][][][]; box: [number, number, number, number] };
+
+/** Even-odd ray casting over a polygon's rings, so holes count as outside. Longitude is x. */
+function inPolygon(lng: number, lat: number, rings: number[][][]): boolean {
+  let inside = false;
+  for (const ring of rings) {
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i];
+      const [xj, yj] = ring[j];
+      if (yi > lat !== yj > lat && lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+/** The lowest-numbered neighborhood whose outline holds the point, or null. */
+export function findNeighborhood(shapes: Shape[], lat: number, lng: number): number | null {
+  for (const { id, polygons, box: [west, south, east, north] } of shapes) {
+    if (lng < west || lng > east || lat < south || lat > north) continue;
+    if (polygons.some((rings) => inPolygon(lng, lat, rings))) return id;
+  }
+  return null;
+}
+
+/**
+ * Sets location.neighborhood_id to the neighborhood each location's point is in (null if none),
+ * writing only rows that change. The point-in-polygon test runs here: MySQL's ST_Contains takes about
+ * 1 ms per test on curved-earth coordinates, minutes for Boston's 6,000 places on a small RDS server.
+ * Treating longitude and latitude as flat is off by centimeters at most along the City's short edges.
+ */
 export async function assignNeighborhoods(db: Connection): Promise<AssignResult> {
-  const [rows] = await db.query<RowDataPacket[]>(
-    `SELECT l.location_id, l.neighborhood_id AS current,
-            (SELECT MIN(n.neighborhood_id) FROM neighborhood n WHERE ST_Contains(n.boundary, l.coords)) AS found
-       FROM location l`,
+  const [outlines] = await db.query<RowDataPacket[]>(
+    "SELECT neighborhood_id, ST_AsGeoJSON(boundary) AS shape FROM neighborhood ORDER BY neighborhood_id",
+  );
+  const shapes: Shape[] = outlines.map((row) => {
+    const shape = typeof row.shape === "string" ? JSON.parse(row.shape) : row.shape; // GeoJSON: longitude first
+    const polygons: number[][][][] = shape.type === "Polygon" ? [shape.coordinates] : shape.coordinates;
+    const points = polygons.flat(2);
+    const lngs = points.map((p) => p[0]);
+    const lats = points.map((p) => p[1]);
+    return { id: row.neighborhood_id, polygons, box: [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)] };
+  });
+
+  const [locations] = await db.query<RowDataPacket[]>(
+    "SELECT location_id, neighborhood_id, ST_Latitude(coords) AS lat, ST_Longitude(coords) AS lng FROM location",
   );
   const result: AssignResult = { inNeighborhood: 0, outside: 0, changed: 0 };
+  const changes: [number, number | null][] = [];
+  for (const { location_id, neighborhood_id, lat, lng } of locations) {
+    const found = findNeighborhood(shapes, lat, lng);
+    if (found === null) result.outside++;
+    else result.inNeighborhood++;
+    if (found !== neighborhood_id) changes.push([location_id, found]);
+  }
+
   await db.beginTransaction();
   try {
-    for (const { location_id, current, found } of rows) {
-      if (found === null) result.outside++;
-      else result.inNeighborhood++;
-      if (current === found) continue;
-      await db.execute("UPDATE location SET neighborhood_id = ? WHERE location_id = ?", [found, location_id]);
-      result.changed++;
+    // 500 rows per UPDATE, so a first run over 6,000 places is a dozen round trips.
+    for (let i = 0; i < changes.length; i += 500) {
+      const batch = changes.slice(i, i + 500);
+      await db.query(
+        `UPDATE location SET neighborhood_id = CASE location_id ${batch.map(() => "WHEN ? THEN ?").join(" ")} END
+          WHERE location_id IN (?)`,
+        [...batch.flat(), batch.map(([id]) => id)],
+      );
     }
     await db.commit();
-    return result;
   } catch (error) {
     await db.rollback();
     throw error;
   }
+  result.changed = changes.length;
+  return result;
 }

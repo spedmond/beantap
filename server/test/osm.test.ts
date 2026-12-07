@@ -1,7 +1,7 @@
 // Reading OpenStreetMap data. No network: Overpass responses are written out by hand.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { fetchOverpass, OVERPASS_URL, parseStations, type OverpassElement, type Station } from "../src/osm.ts";
+import { fetchOverpass, OVERPASS_URL, parsePlaces, parseStations, type OverpassElement, type Station } from "../src/osm.ts";
 
 const box = (minlat: number, minlon: number, maxlat: number, maxlon: number) => ({ minlat, minlon, maxlat, maxlon });
 const area = (id: number, tags: Record<string, string>, bounds: ReturnType<typeof box>): OverpassElement => ({
@@ -90,6 +90,27 @@ describe("parseStations", () => {
     const cafe = byId.get(105)!;
     assert.deepEqual([cafe.lat, cafe.lng, cafe.address], [42.35, -71.07, "12 Main Street"]);
     assert.equal(byId.get(101)!.address, null);
+  });
+});
+
+describe("parsePlaces", () => {
+  const places = parsePlaces({
+    elements: [
+      { type: "way", id: 7, center: { lat: 42.35, lon: -71.06 }, tags: { amenity: "library", name: " Central Library ", "addr:housenumber": "700", "addr:street": "Boylston Street" } },
+      { type: "node", id: 3, lat: 42.36, lon: -71.05, tags: { shop: "coffee", name: "Bean There" } },
+      { type: "node", id: 4, lat: 42.36, lon: -71.05, tags: { amenity: "bench", name: "Memorial Bench" } }, // not a place
+      { type: "node", id: 5, lat: 42.36, lon: -71.05, tags: { leisure: "playground", name: "Tot Lot" } }, // not a place
+      { type: "node", id: 6, lat: 42.36, lon: -71.05, tags: { shop: "bakery" } }, // no name
+      { type: "relation", id: 9, center: { lat: 42.31, lon: -71.12 }, tags: { leisure: "park", name: "Jamaica Pond" } },
+    ],
+  });
+
+  it("keeps named places people go to, with their position and address", () => {
+    assert.deepEqual(places, [
+      { osmType: "node", osmId: 3, name: "Bean There", lat: 42.36, lng: -71.05, address: null },
+      { osmType: "way", osmId: 7, name: "Central Library", lat: 42.35, lng: -71.06, address: "700 Boylston Street" },
+      { osmType: "relation", osmId: 9, name: "Jamaica Pond", lat: 42.31, lng: -71.12, address: null },
+    ]);
   });
 });
 

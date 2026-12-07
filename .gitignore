@@ -2,3 +2,6 @@ node_modules/
 .env
 *.pem
 .DS_Store
+
+# Personal notes that stay on your own computer
+*.local.md

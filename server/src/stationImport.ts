@@ -7,6 +7,8 @@ import type { Column } from "./schema.ts";
 export const STATION_COLUMNS: Record<string, string[]> = {
   location: ["location_id", "osm_type", "osm_id", "name", "coords", "address", "opening_hours_raw", "source", "is_active", "created_at"],
   water_station: ["location_id", "bottle_filler", "fountain", "seasonal"],
+  // Stations a moderator approved from a suggestion aren't in OSM's drinking-water list, so they stay.
+  submission: ["location_id", "status"],
 };
 
 /** VARCHAR sizes from the team's DDL, so longer values are cut to fit instead of failing. */
@@ -25,7 +27,8 @@ export type ImportResult = { added: number; changed: number; unchanged: number; 
 
 /**
  * Adds new stations, updates ones already imported (matched by osm_type and osm_id), and marks OSM
- * locations that are no longer in OpenStreetMap as inactive, so their reviews and favorites survive.
+ * stations that are no longer in OpenStreetMap as inactive, so their reviews and favorites survive.
+ * Places without a station (import:places) and stations approved from suggestions are left alone.
  * It never reactivates a location: one turned off by "missing" reports stays off. All or nothing.
  */
 export async function importStations(
@@ -46,12 +49,15 @@ export async function importStations(
     const [rows] = await db.query<RowDataPacket[]>(
       `SELECT l.location_id, l.osm_type, l.osm_id, l.is_active, l.name, l.address, l.opening_hours_raw,
               ST_Latitude(l.coords) AS lat, ST_Longitude(l.coords) AS lng,
-              w.location_id AS station_id, w.bottle_filler, w.fountain, w.seasonal
+              w.location_id AS station_id, w.bottle_filler, w.fountain, w.seasonal,
+              EXISTS (SELECT 1 FROM submission s WHERE s.location_id = l.location_id AND s.status = 'approved') AS approved
          FROM location l LEFT JOIN water_station w ON w.location_id = l.location_id
         WHERE l.source = 'osm'`,
     );
+    // Every OSM location, so a place (gray dot) that OSM now tags as a station gains its water_station row.
     const existing = new Map(rows.map((row) => [`${row.osm_type}/${row.osm_id}`, row]));
-    const active = rows.filter((row) => Number(row.is_active) === 1);
+    // Only stations OSM gave us can leave with OSM; places belong to import:places.
+    const active = rows.filter((row) => Number(row.is_active) === 1 && row.station_id !== null && Number(row.approved) === 0);
     // A cut-off download would otherwise mark most of Boston inactive.
     if (stations.length === 0 || stations.length < active.length * 0.8) {
       throw new Error(

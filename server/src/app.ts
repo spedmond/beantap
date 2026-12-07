@@ -7,6 +7,8 @@ import type { Config } from "./config.ts";
 import { jsonError, loadUser, originCheck, requireUser, type AppEnv } from "./http.ts";
 import { RateLimiter } from "./rateLimit.ts";
 import { authRoutes } from "./routes/auth.ts";
+import { directionsRoutes } from "./routes/directions.ts";
+import { placeRoutes } from "./routes/places.ts";
 import { stationRoutes } from "./routes/stations.ts";
 import { serveFrontend, serveVendor } from "./static.ts";
 
@@ -16,9 +18,11 @@ export type AppDeps = {
   /** Repo root holding index.html. Leave out to serve the API only. */
   frontendDir?: string;
   limiter?: RateLimiter;
+  /** Replaced in tests, so directions don't call OpenRouteService. */
+  fetch?: typeof fetch;
 };
 
-export function createApp({ db, config, frontendDir, limiter = new RateLimiter() }: AppDeps) {
+export function createApp({ db, config, frontendDir, limiter = new RateLimiter(), fetch: fetchImpl }: AppDeps) {
   const app = new Hono<AppEnv>();
 
   app.use("*", secureHeaders());
@@ -43,6 +47,8 @@ export function createApp({ db, config, frontendDir, limiter = new RateLimiter()
   app.route("/api/auth", authRoutes({ db, config, limiter }));
   app.get("/api/me", requireUser, (c) => c.json({ user: c.get("user") }));
   app.route("/api/stations", stationRoutes({ db }));
+  app.route("/api/places", placeRoutes({ db, limiter }));
+  app.route("/api/directions", directionsRoutes({ db, config, limiter, fetch: fetchImpl }));
 
   app.all("/api/*", (c) => jsonError(c, 404, "Not found."));
   if (frontendDir) {

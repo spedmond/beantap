@@ -13,6 +13,7 @@ const CONTENT_TYPES: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".ico": "image/x-icon",
   ".webmanifest": "application/manifest+json",
+  ".woff2": "font/woff2",
 };
 
 // Only files directly in the frontend folder, with a listed extension, and never dotfiles.
@@ -25,6 +26,9 @@ const VENDOR: Record<string, string> = {
   "/vendor/maplibre-gl.mjs": "maplibre-gl/dist/maplibre-gl.mjs",
   "/vendor/maplibre-gl-worker.mjs": "maplibre-gl/dist/maplibre-gl-worker.mjs", // loaded by maplibre-gl.mjs
   "/vendor/maplibre-gl.css": "maplibre-gl/dist/maplibre-gl.css",
+  // Plus Jakarta Sans (SIL Open Font License), one variable-weight file per character set.
+  "/vendor/plus-jakarta-sans-latin.woff2": "@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-wght-normal.woff2",
+  "/vendor/plus-jakarta-sans-latin-ext.woff2": "@fontsource-variable/plus-jakarta-sans/files/plus-jakarta-sans-latin-ext-wght-normal.woff2",
 };
 const nodeModules = fileURLToPath(new URL("../node_modules/", import.meta.url));
 

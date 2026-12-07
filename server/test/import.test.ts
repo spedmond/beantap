@@ -1,15 +1,17 @@
-// The OSM, neighborhood and opening hours importers against a real MySQL. Skipped unless TEST_DATABASE_URL is set.
+// The importers (stations, places, neighborhoods, hours) and the map's data routes against a real MySQL. Skipped unless TEST_DATABASE_URL is set.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { createApp } from "../src/app.ts";
 import { assignNeighborhoods, importNeighborhoods, type Neighborhood } from "../src/neighborhoods.ts";
 import { syncOpeningHours } from "../src/openingHours.ts";
-import type { Station } from "../src/osm.ts";
+import { importPlaces } from "../src/placeImport.ts";
+import type { PlaceSummary } from "../src/routes/places.ts";
+import type { Place, Station } from "../src/osm.ts";
 import type { StationSummary } from "../src/routes/stations.ts";
 import { readColumns } from "../src/schema.ts";
 import { importStations, textLimits } from "../src/stationImport.ts";
-import { ORIGIN, resetTestDatabase, TEST_DATABASE_URL, testConfig } from "./helpers.ts";
+import { cookieFrom, ORIGIN, postJson, resetTestDatabase, TEST_DATABASE_URL, testConfig } from "./helpers.ts";
 
 const skip = TEST_DATABASE_URL ? false : "set TEST_DATABASE_URL to run the database tests";
 
@@ -241,5 +243,160 @@ describe("opening hours sync", { skip }, () => {
     await db.query("INSERT INTO opening_hours (location_id, day_of_week, open_time, close_time) VALUES (LAST_INSERT_ID(), 2, '09:00', '17:00')");
     assert.equal((await syncOpeningHours(db)).changed, 0);
     assert.equal((await rows("SELECT COUNT(*) AS n FROM opening_hours h JOIN location l USING (location_id) WHERE l.source = 'user_submission'"))[0].n, 1);
+  });
+});
+
+const place = (osmId: number, overrides: Partial<Place> = {}): Place => ({
+  osmType: "node",
+  osmId,
+  name: `Cafe ${osmId}`,
+  lat: 42.36 + (osmId % 100) / 10_000,
+  lng: -71.06 + (osmId % 100) / 10_000,
+  address: null,
+  ...overrides,
+});
+
+describe("place import", { skip }, () => {
+  let pool: Pool;
+  let db: PoolConnection;
+  const rows = async (sql: string) => (await db.query<RowDataPacket[]>(sql))[0];
+  const count = async (sql: string) => Number((await rows(sql))[0].n);
+
+  const fountain = station(17_000_000_000, { name: "Corner Cafe" });
+  // Ten places, plus the fountain's own OSM node (a cafe that offers refills is both).
+  const places = Array.from({ length: 10 }, (_, i) => place(18_000_000_000 + i));
+  const withFountain = [...places, place(fountain.osmId, { name: "Corner Cafe", lat: fountain.lat, lng: fountain.lng })];
+
+  before(async () => {
+    pool = await resetTestDatabase("station-tables.sql");
+    db = await pool.getConnection();
+    await importStations(db, [fountain]);
+  });
+  after(async () => {
+    db?.release();
+    await pool?.end();
+  });
+
+  it("adds places as locations without a water station, and leaves stations to import:osm", async () => {
+    assert.deepEqual(await importPlaces(db, withFountain), { added: 10, changed: 0, unchanged: 0, deactivated: 0, stations: 1 });
+    assert.equal(await count("SELECT COUNT(*) AS n FROM location l WHERE NOT EXISTS (SELECT 1 FROM water_station w WHERE w.location_id = l.location_id)"), 10);
+    assert.deepEqual(await importPlaces(db, withFountain), { added: 0, changed: 0, unchanged: 10, deactivated: 0, stations: 1 });
+  });
+
+  it("updates places that changed and deactivates ones that left OSM, never stations", async () => {
+    const renamed = [{ ...places[0], name: "Renamed Cafe" }, ...places.slice(1, 9)]; // places[9] is gone, and so is the fountain
+    assert.deepEqual(await importPlaces(db, renamed), { added: 0, changed: 1, unchanged: 8, deactivated: 1, stations: 0 });
+    assert.equal(await count(`SELECT COUNT(*) AS n FROM location WHERE osm_id = ${places[9].osmId} AND NOT is_active`), 1);
+    assert.equal(await count(`SELECT COUNT(*) AS n FROM location WHERE osm_id = ${fountain.osmId} AND is_active`), 1);
+  });
+
+  it("refuses a download that looks cut off", async () => {
+    await assert.rejects(importPlaces(db, places.slice(0, 3)), /incomplete download/);
+  });
+
+  it("lets import:osm add stations without switching off places or approved suggestions", async () => {
+    // A moderator approved places[1] as a station; OSM doesn't list it as one.
+    const [[{ location_id: approvedId }]] = await db.query<RowDataPacket[]>(`SELECT location_id FROM location WHERE osm_id = ${places[1].osmId}`);
+    await db.query("INSERT INTO water_station (location_id, bottle_filler, fountain, seasonal) VALUES (?, TRUE, FALSE, FALSE)", [approvedId]);
+    await db.query("INSERT INTO submission (submitter_id, coords, status, location_id) SELECT 1, coords, 'approved', location_id FROM location WHERE location_id = ?", [approvedId]);
+    // OSM now also tags places[2] as a refill spot.
+    const promoted = station(places[2].osmId, { name: places[2].name, lat: places[2].lat, lng: places[2].lng, bottleFiller: true });
+    assert.deepEqual(await importStations(db, [fountain, promoted]), { added: 0, changed: 1, unchanged: 1, deactivated: 0 });
+    assert.equal(await count(`SELECT COUNT(*) AS n FROM location WHERE osm_id = ${places[2].osmId}`), 1);
+    assert.equal(await count("SELECT COUNT(*) AS n FROM water_station"), 3);
+    assert.equal(await count("SELECT COUNT(*) AS n FROM location WHERE is_active"), 10); // 9 places + the fountain; places[9] stays off
+  });
+});
+
+describe("places on the map and suggestions", { skip }, () => {
+  let pool: Pool;
+  let db: PoolConnection;
+  let app: ReturnType<typeof createApp>;
+  const rows = async (sql: string) => (await db.query<RowDataPacket[]>(sql))[0];
+  const near = "bbox=-71.07,42.355,-71.05,42.365"; // a few blocks around Government Center
+  const get = (query: string) => app.request(`${ORIGIN}/api/places?${query}`);
+  const suggest = (id: number, body: object, cookie?: string) =>
+    postJson(app, `/api/places/${id}/suggestions`, body, cookie ? { cookie } : {});
+  let cafe: number;
+  let fountainId: number;
+  let cookie: string;
+
+  before(async () => {
+    pool = await resetTestDatabase("auth-tables.sql", "station-tables.sql");
+    db = await pool.getConnection();
+    app = createApp({ db: pool, config: testConfig });
+    await importStations(db, [station(19_000_000_001, { lat: 42.3601, lng: -71.0589 })]);
+    await importPlaces(db, [
+      place(19_000_000_002, { name: "Bean There", lat: 42.3605, lng: -71.059, address: "1 City Hall Sq" }),
+      place(19_000_000_003, { name: "Far Library", lat: 42.35, lng: -71.07 }),
+    ]);
+    const id = async (osmId: number) => (await rows(`SELECT location_id FROM location WHERE osm_id = ${osmId}`))[0].location_id;
+    cafe = await id(19_000_000_002);
+    fountainId = await id(19_000_000_001);
+    const signup = await postJson(app, "/api/auth/signup", { username: "suggester", email: "s@example.com", password: "long enough pw" });
+    cookie = cookieFrom(signup);
+  });
+  after(async () => {
+    db?.release();
+    await pool?.end();
+  });
+
+  it("lists the places in view that aren't refill stations", async () => {
+    const res = await get(near);
+    assert.equal(res.status, 200);
+    const { places: found } = (await res.json()) as { places: PlaceSummary[] };
+    assert.deepEqual(found, [{ id: cafe, name: "Bean There", lat: 42.3605, lng: -71.059, address: "1 City Hall Sq", suggested: false }]);
+  });
+
+  it("rejects a missing, inside-out or too-wide box", async () => {
+    for (const query of ["", "bbox=1,2,3", "bbox=-71.05,42.355,-71.07,42.365", "bbox=-71.5,42.2,-70.9,42.4", "bbox=a,b,c,d"]) {
+      assert.equal((await get(query)).status, 400, query);
+    }
+  });
+
+  it("needs a signed-in user to suggest a place", async () => {
+    assert.equal((await suggest(cafe, {})).status, 401);
+  });
+
+  it("records a suggestion as a pending submission for that place", async () => {
+    const res = await suggest(cafe, { notes: " Bottle filler by the door " }, cookie);
+    assert.equal(res.status, 201);
+    const [row] = await rows(`
+      SELECT s.status, s.notes, s.location_id, u.username, ST_Latitude(s.coords) AS lat
+        FROM submission s JOIN user u ON u.user_id = s.submitter_id`);
+    assert.deepEqual({ ...row }, { status: "pending", notes: "Bottle filler by the door", location_id: cafe, username: "suggester", lat: 42.3605 });
+    const { places: found } = (await (await get(near)).json()) as { places: PlaceSummary[] };
+    assert.equal(found[0].suggested, true);
+  });
+
+  it("gets walking directions to a location, without letting the key route anywhere", async () => {
+    const calls: { url: string; body: { coordinates: number[][] } }[] = [];
+    const fakeOrs: typeof fetch = async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+      return Response.json({ features: [{ geometry: { type: "LineString", coordinates: [[-71.0892, 42.3398], [-71.059, 42.3605]] },
+        properties: { summary: { distance: 3100, duration: 2200 }, segments: [{ steps: [{ instruction: "Head north", distance: 3100 }] }] } }] });
+    };
+    const withKey = createApp({ db: pool, config: { ...testConfig, orsApiKey: "test-key" }, fetch: fakeOrs });
+    const directions = (query: string) => withKey.request(`${ORIGIN}/api/directions?${query}`);
+
+    const res = await directions(`from=42.3398,-71.0892&to=${cafe}`);
+    assert.equal(res.status, 200);
+    const { route } = (await res.json()) as { route: { distance: number; steps: unknown[] } };
+    assert.equal(route.distance, 3100);
+    assert.equal(route.steps.length, 1);
+    assert.match(calls[0].url, /^https:\/\/api\.heigit\.org\/openrouteservice\/v2\/directions\/foot-walking/);
+    assert.deepEqual(calls[0].body.coordinates, [[-71.0892, 42.3398], [-71.059, 42.3605]]); // to the cafe's own position
+
+    assert.equal((await directions("from=40.71,-74.0&to=" + cafe)).status, 400); // starts in New York
+    assert.equal((await directions("from=42.3398,-71.0892&to=999999")).status, 404); // not one of our places
+    assert.equal((await directions("from=nowhere&to=1")).status, 400);
+    assert.equal(calls.length, 1);
+  });
+
+  it("takes one suggestion per place, and none for stations or unknown places", async () => {
+    assert.equal((await suggest(cafe, {}, cookie)).status, 409);
+    assert.equal((await suggest(fountainId, {}, cookie)).status, 409);
+    assert.equal((await suggest(999_999, {}, cookie)).status, 404);
+    assert.equal((await suggest(cafe, { notes: "x".repeat(501) }, cookie)).status, 400);
   });
 });

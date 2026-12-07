@@ -1,4 +1,4 @@
-import type { Pool, ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import type { Connection, Pool, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 
 export type Role = "user" | "moderator" | "admin";
 
@@ -62,4 +62,12 @@ export async function insertUser(
     [input.username, input.email, input.passwordHash, createdAt],
   );
   return { id: result.insertId, username: input.username, email: input.email, role: "user", createdAt };
+}
+
+/** Gives an existing account a role (admin, moderator or user). Null if no account has that email. */
+export async function setRole(db: Pool | Connection, email: string, role: Role): Promise<User | null> {
+  const normalized = email.trim().toLowerCase(); // emails are stored lowercase
+  await db.execute("UPDATE `user` SET role = ? WHERE email = ?", [role, normalized]);
+  const [rows] = await db.execute<UserRow[]>(`SELECT ${USER_COLUMNS} FROM \`user\` u WHERE u.email = ? LIMIT 1`, [normalized]);
+  return rows[0] ? toUser(rows[0]) : null;
 }

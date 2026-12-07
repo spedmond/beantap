@@ -13,14 +13,16 @@ export const testConfig: Config = {
   trustProxy: false,
 };
 
-/** Recreates a fixture's stand-in tables and returns a pool. Refuses any database not named *_test. */
-export async function resetTestDatabase(fixture = "auth-tables.sql"): Promise<Pool> {
+/** Recreates fixtures' stand-in tables and returns a pool. Refuses any database not named *_test. */
+export async function resetTestDatabase(...fixtures: string[]): Promise<Pool> {
   const url = TEST_DATABASE_URL!;
   if (!new URL(url).pathname.slice(1).endsWith("_test")) {
     throw new Error("TEST_DATABASE_URL must name a database ending in _test: the tests drop and recreate tables.");
   }
   const connection = await mysql.createConnection({ ...connectionOptions(url), multipleStatements: true });
-  await connection.query(readFileSync(new URL(`./fixtures/${fixture}`, import.meta.url), "utf8"));
+  for (const fixture of fixtures.length ? fixtures : ["auth-tables.sql"]) {
+    await connection.query(readFileSync(new URL(`./fixtures/${fixture}`, import.meta.url), "utf8"));
+  }
   await connection.end();
   return createDbPool(url);
 }
