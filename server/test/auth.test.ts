@@ -4,6 +4,7 @@ import { after, before, describe, it } from "node:test";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import { createApp } from "../src/app.ts";
 import { createSession, findSessionUser, hashToken } from "../src/auth/sessions.ts";
+import { setRole } from "../src/auth/users.ts";
 import { cookieFrom, ORIGIN, postJson, resetTestDatabase, TEST_DATABASE_URL, testConfig } from "./helpers.ts";
 
 const skip = TEST_DATABASE_URL ? false : "set TEST_DATABASE_URL to run the database tests";
@@ -153,3 +154,29 @@ describe("accounts and sessions", { skip }, () => {
     assert.deepEqual(await res.json(), { status: "ok", database: "up" });
   });
 });
+
+describe("roles", { skip }, () => {
+  let db: Pool;
+  let app: ReturnType<typeof createApp>;
+  before(async () => {
+    db = await resetTestDatabase();
+    app = createApp({ db, config: testConfig });
+  });
+  after(async () => {
+    await db?.end();
+  });
+
+  it("makes an account an admin, and the site sees it on the next /api/me", async () => {
+    const res = await postJson(app, "/api/auth/signup", { username: "eddie", email: "eddie@example.com", password: "long enough pw" });
+    const cookie = cookieFrom(res);
+    assert.equal((await setRole(db, " Eddie@Example.com ", "admin"))?.role, "admin");
+    const me = await app.request(`${ORIGIN}/api/me`, { headers: { cookie } });
+    assert.equal(((await me.json()) as { user: { role: string } }).user.role, "admin");
+    assert.equal((await setRole(db, "eddie@example.com", "user"))?.role, "user");
+  });
+
+  it("says when no account has that email", async () => {
+    assert.equal(await setRole(db, "nobody@example.com", "admin"), null);
+  });
+});
+

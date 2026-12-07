@@ -69,7 +69,7 @@ again after 7 days) and delete it after the semester.
 ## Tables the API needs
 
 Names and columns the API and the import scripts read and write. The team's DDL can add more
-columns; `db:check` reports any missing from the four the API uses.
+columns; `db:check` reports any missing from the tables the API uses.
 
 | Table | Columns | Notes |
 | --- | --- | --- |
@@ -79,6 +79,7 @@ columns; `db:check` reports any missing from the four the API uses.
 | `water_station` | `location_id` INT PK, `bottle_filler`, `fountain`, `seasonal` | Written by `import:osm`. |
 | `opening_hours` | `location_id`, `day_of_week`, `open_time`, `close_time`, `is_24h` | Written by `import:osm` (see [Opening hours](#opening-hours)). Only the importer uses it. |
 | `neighborhood` | `neighborhood_id`, `name`, `boundary`, `population`, `population_year`, plus `location.neighborhood_id` | Written by `import:neighborhoods`. Only the importers use it. |
+| `submission` | `submission_id`, `submitter_id`, `coords`, `notes`, `status`, `location_id` | Written by `POST /api/places/:id/suggestions`; `import:osm` reads `status`. |
 
 **Use lowercase table names** (`location`, not `LOCATION`). MySQL on a Mac ignores the case, but
 RDS runs on Linux, where `LOCATION` and `location` are different tables and the API's queries
@@ -121,7 +122,9 @@ Missing tags count as false: a fountain whose bottle filler nobody recorded gets
 
 **Running it again** updates stations that changed in OpenStreetMap, matching them by `osm_type`
 and `osm_id`, and only writes rows that differ. Stations that left OpenStreetMap are set to
-`is_active = 0`, not deleted, so their reviews and favorites survive. The importer never sets a
+`is_active = 0`, not deleted, so their reviews and favorites survive. Places from `import:places`
+and stations a moderator approved from a suggestion (an `approved` submission) are left alone, and a
+place that OpenStreetMap starts tagging as a refill spot gains its `water_station` row. The importer never sets a
 location back to active, so one turned off by "missing" reports stays off. It changes nothing if
 the download has fewer than 80% of the active stations, since that's more likely a failed download
 than a mass removal. Everything happens in one transaction.
@@ -158,8 +161,13 @@ npm run import:neighborhoods -- --cached    # write the last download again
 ```
 
 Fills `neighborhood` with Boston's 26 neighborhoods, then sets `location.neighborhood_id` by
-checking which outline each station's point is in (`ST_Contains`). All 152 stations land in one. The
-download is saved to `data/boston-neighborhoods.json`. Both sources are public domain (PDDL).
+checking which outline each location's point is in. All 152 stations and 6,095 of the 6,154 places
+land in one (the rest are on piers and wharves past the outlines). The download is saved to
+`data/boston-neighborhoods.json`. Both sources are public domain (PDDL).
+
+The point-in-polygon test runs in the importer, not in MySQL: `ST_Contains` on these curved-earth
+outlines takes about 1 ms per test on a small RDS server, which was minutes for 6,000 places. Your
+own queries can still use `ST_Contains(n.boundary, l.coords)` for a few locations at a time.
 
 | Column | From |
 | --- | --- |
@@ -175,8 +183,27 @@ have a NULL population.
 and `ST_Area` give the right answers for them; functions that build new shapes, such as
 `ST_Union`, may not.
 
-Running it again updates neighborhoods by name and keeps their ids. `import:osm` assigns
-neighborhoods to new stations, so run this one first on a fresh database.
+Running it again updates neighborhoods by name and keeps their ids. `import:osm` and
+`import:places` assign neighborhoods to new locations, so run this one first on a fresh database.
+
+## Load places from OpenStreetMap
+
+```sh
+npm run import:places -- --dry-run   # download and show what would be imported; no database needed
+npm run import:places                # download, then write to the database in .env
+npm run import:places -- --cached    # write the last download again
+```
+
+Every named place in the City of Boston that could have a refill station: businesses, libraries,
+schools, gyms, parks. 6,154 as of December 2026. They go into `location` (`source = 'osm'`) with
+**no `water_station` row**, which is what makes them the map's gray dots instead of stations. The
+rules come from PottySpotty's `import-places`: anything tagged `amenity`, `shop`, `tourism`,
+`leisure`, `healthcare`, `office` or `craft` with a name, minus things nobody goes to (benches,
+parking, ATMs, playgrounds, pitches, artwork…). The download is saved to `data/osm-places.json`.
+
+It matches places by `osm_type` and `osm_id`, writes 500 rows per INSERT, never changes a location
+that has a `water_station` row, and marks places that left OpenStreetMap inactive (refusing if fewer
+than 80% come back). On a fresh database, run `import:osm`, then `import:neighborhoods`, then this.
 
 The data is © OpenStreetMap contributors under the [ODbL](https://www.openstreetmap.org/copyright),
 and both apps must show that credit.
@@ -209,10 +236,28 @@ Every response is JSON. Errors look like this:
 | POST | `/api/auth/logout` | cookie or Bearer | none | `204` |
 | GET | `/api/me` | required | none | `200 {user}` |
 | GET | `/api/stations` | none | none | `200 {stations}`: every active station |
+| GET | `/api/places?bbox=west,south,east,north` | none | none | `200 {places, truncated}`: active places in the box that aren't stations (at most 3,000; the box at most 0.2° across) |
+| POST | `/api/places/:id/suggestions` | required | `{notes?}` (up to 500 characters) | `201 {suggestion}`: a pending `submission` for that place |
+| GET | `/api/directions?from=lat,lng&to=<location id>` | none | none | `200 {route}`: a walking route; `503` with `reason: "not_configured"` when there's no `ORS_API_KEY` |
 
 `user` is `{ "id": 3, "username": "eddie", "email": "eddie@example.com", "role": "user", "createdAt": "2026-12-06T17:23:15.000Z" }`.
 
 Each station is `{ "id": 51, "name": "Bottle filler at Boston Common", "lat": 42.35538, "lng": -71.06391, "bottleFiller": true, "fountain": true, "seasonal": false }`.
+
+Each place is `{ "id": 1680, "name": "Frog Pond Café", "lat": 42.3561, "lng": -71.0659, "address": null, "suggested": false }`. `suggested` is true while a suggestion waits for a moderator.
+
+A route is `{ "coordinates": [[lng, lat], …], "distance": 420, "duration": 302, "steps": [{ "instruction": "Turn left onto Fenway", "distance": 78 }] }`
+(meters and seconds). It comes from HeiGIT's OpenRouteService (foot-walking) at
+`api.heigit.org/openrouteservice/v2/…`; the old `api.openrouteservice.org` address shut down in
+November 2026. The key stays on the server. So it can't be used as a free routing service, the
+destination must be one of our active locations, the start must be in or near Boston, and each IP
+gets 60 routes an hour. Without `ORS_API_KEY` in `.env`, the site's Directions button opens Google
+Maps instead.
+
+A suggestion is one `submission` row: `submitter_id` (the signed-in user), `location_id` (the place),
+`coords` (copied from the place), `notes` and `status = 'pending'`. `submission.location_id` is
+UNIQUE in the team's DDL, so each place can be suggested once; approving or rejecting is moderation
+work that isn't built yet. Approving one should add the place's `water_station` row.
 
 **Input rules:**
 - Usernames are 3–30 characters: letters, numbers, `.`, `_` or `-`.
@@ -227,10 +272,10 @@ Each station is `{ "id": 51, "name": "Bottle filler at Boston Common", "lat": 42
 | `400` | Invalid input (see `fields`) |
 | `401` | Wrong email or password, or not signed in |
 | `403` | Request came from another website |
-| `409` | Username or email already taken |
+| `409` | Username or email already taken; place already suggested or already a station |
 | `413` | Body over 64 KB |
 | `415` | Body isn't JSON (send `Content-Type: application/json`) |
-| `429` | Too many attempts: 10 logins per email or 30 per IP per 15 minutes, 10 sign-ups per IP per hour |
+| `429` | Too many attempts: 10 logins per email or 30 per IP per 15 minutes, 10 sign-ups per IP per hour, 20 suggestions per user per hour |
 
 ### Try it with curl
 

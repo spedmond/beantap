@@ -3,6 +3,7 @@
 -- and contain just the columns the importers read and write (listed in server/README.md).
 -- The tests drop and recreate them in a database whose name ends in _test.
 
+DROP TABLE IF EXISTS submission;
 DROP TABLE IF EXISTS opening_hours;
 DROP TABLE IF EXISTS water_station;
 DROP TABLE IF EXISTS location;
@@ -49,4 +50,16 @@ CREATE TABLE opening_hours (
   is_24h      BOOLEAN NOT NULL DEFAULT FALSE,
   UNIQUE KEY (location_id, day_of_week),
   FOREIGN KEY (location_id) REFERENCES location (location_id) ON DELETE CASCADE
+);
+
+-- submitter_id has no foreign key here, so auth-tables.sql can be loaded alongside in any order.
+CREATE TABLE submission (
+  submission_id INT AUTO_INCREMENT PRIMARY KEY,
+  submitter_id  INT NOT NULL,
+  coords        POINT NOT NULL SRID 4326,
+  notes         VARCHAR(500),
+  status        ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+  location_id   INT UNIQUE,
+  submitted_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (location_id) REFERENCES location (location_id) ON DELETE SET NULL
 );

@@ -6,6 +6,7 @@ import { describe, it } from "node:test";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../src/auth/password.ts";
 import { loadConfig } from "../src/config.ts";
 import { connectionOptions, createDbPool } from "../src/db.ts";
+import { isNearBoston, parseOrsRoute } from "../src/directions.ts";
 import { parseNeighborhoods } from "../src/neighborhoods.ts";
 import { parseOpeningHours, type DayHours } from "../src/openingHours.ts";
 import { RateLimiter } from "../src/rateLimit.ts";
@@ -176,5 +177,37 @@ describe("opening hours", () => {
     for (const raw of ["sunrise-sunset", "Apr-Oct 06:00-20:00", "Mo-Fr 08:00-12:00,13:00-17:00", '"by appointment"', "PH off", "Mo-Xx 08:00-10:00", "25:00-26:00"]) {
       assert.equal(parseOpeningHours(raw), null, raw);
     }
+  });
+});
+
+describe("walking directions", () => {
+  it("reads OpenRouteService's route: points, length, time and turn-by-turn steps", () => {
+    const route = parseOrsRoute({
+      features: [{
+        geometry: { type: "LineString", coordinates: [[-71.0892001, 42.3398004], [-71.09, 42.34], [-71.0947, 42.3434]] },
+        properties: {
+          summary: { distance: 420.4, duration: 302.6 },
+          segments: [{ steps: [{ instruction: "Head southwest", distance: 21 }, { instruction: "Arrive at Back Bay Fens", distance: 0 }] }],
+        },
+      }],
+    });
+    assert.deepEqual(route, {
+      coordinates: [[-71.0892, 42.3398], [-71.09, 42.34], [-71.0947, 42.3434]],
+      distance: 420.4,
+      duration: 302.6,
+      steps: [{ instruction: "Head southwest", distance: 21 }, { instruction: "Arrive at Back Bay Fens", distance: 0 }],
+    });
+  });
+
+  it("returns null when there's no usable route", () => {
+    assert.equal(parseOrsRoute({ features: [] }), null);
+    assert.equal(parseOrsRoute({ features: [{ geometry: { type: "LineString", coordinates: [[1, 2]] } }] }), null);
+    assert.equal(parseOrsRoute(null), null);
+  });
+
+  it("only starts routes in or near Boston", () => {
+    assert.equal(isNearBoston(42.3398, -71.0892), true); // Northeastern
+    assert.equal(isNearBoston(42.3736, -71.1097), true); // Cambridge, next door
+    assert.equal(isNearBoston(40.7128, -74.006), false); // New York
   });
 });

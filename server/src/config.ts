@@ -21,6 +21,8 @@ export type Config = {
   publicOrigin: string;
   /** Read the client IP from X-Forwarded-For (only behind a proxy that sets it). */
   trustProxy: boolean;
+  /** HeiGIT OpenRouteService key for walking directions. Without it, the site links to Google Maps. */
+  orsApiKey?: string;
 };
 
 const blankToUndefined = (value: unknown) => (value === "" ? undefined : value);
@@ -34,6 +36,7 @@ const Env = z.object({
   PORT: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(65535).default(3000)),
   PUBLIC_ORIGIN: z.preprocess(blankToUndefined, z.string().optional()),
   TRUST_PROXY: z.preprocess(blankToUndefined, z.enum(["0", "1"]).default("0")),
+  ORS_API_KEY: z.preprocess(blankToUndefined, z.string().optional()),
 });
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -41,7 +44,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (!parsed.success) {
     throw new Error(parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("\n"));
   }
-  const { DATABASE_URL, DATABASE_CA_FILE, PORT, PUBLIC_ORIGIN, TRUST_PROXY } = parsed.data;
+  const { DATABASE_URL, DATABASE_CA_FILE, PORT, PUBLIC_ORIGIN, TRUST_PROXY, ORS_API_KEY } = parsed.data;
 
   const publicOrigin = PUBLIC_ORIGIN ?? `http://localhost:${PORT}`;
   if (new URL(publicOrigin).origin !== publicOrigin) {
@@ -54,5 +57,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     port: PORT,
     publicOrigin,
     trustProxy: TRUST_PROXY === "1",
+    orsApiKey: ORS_API_KEY,
   };
 }

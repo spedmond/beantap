@@ -11,6 +11,8 @@ const API_COLUMNS: Record<string, string[]> = {
   user: ["user_id", "username", "email", "password_hash", "role", "created_at"],
   session: ["token_hash", "user_id", "created_at", "expires_at"],
   ...STATION_COLUMNS,
+  // Suggestions from the map's gray dots (POST /api/places/:id/suggestions).
+  submission: ["submission_id", "submitter_id", "coords", "notes", "status", "location_id"],
 };
 
 let problems = 0;

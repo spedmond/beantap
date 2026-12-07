@@ -12,10 +12,13 @@
     "db:check": "tsx scripts/db-check.ts",
     "import:osm": "tsx scripts/import-osm.ts",
     "import:neighborhoods": "tsx scripts/import-neighborhoods.ts",
+    "import:places": "tsx scripts/import-places.ts",
+    "make-admin": "tsx scripts/make-admin.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts"
   },
   "dependencies": {
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@hono/node-server": "^2.1.11",
     "hono": "^4.13.23",
     "maplibre-gl": "^6.21.0",

@@ -47,11 +47,13 @@ describe("static files", () => {
     }
   });
 
-  it("serves the map library from node_modules, and nothing else from there", async () => {
+  it("serves the map library and font from node_modules, and nothing else from there", async () => {
     for (const [path, type] of [
       ["/vendor/maplibre-gl.mjs", "text/javascript; charset=utf-8"],
       ["/vendor/maplibre-gl-worker.mjs", "text/javascript; charset=utf-8"],
       ["/vendor/maplibre-gl.css", "text/css; charset=utf-8"],
+      ["/vendor/plus-jakarta-sans-latin.woff2", "font/woff2"],
+      ["/vendor/plus-jakarta-sans-latin-ext.woff2", "font/woff2"],
     ]) {
       const res = await get(path);
       assert.equal(res.status, 200, path);
@@ -136,3 +138,13 @@ describe("API request checks", () => {
     assert.deepEqual(await res.json(), { status: "degraded", database: "down" });
   });
 });
+
+describe("directions without a routing key", () => {
+  it("says directions aren't set up, so the site can link to Google Maps instead", async () => {
+    const app = createApp({ db: deadDb, config: testConfig });
+    const res = await app.request(`${ORIGIN}/api/directions?from=42.34,-71.09&to=1`);
+    assert.equal(res.status, 503);
+    assert.equal(((await res.json()) as { reason: string }).reason, "not_configured");
+  });
+});
+

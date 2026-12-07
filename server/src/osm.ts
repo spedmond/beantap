@@ -216,3 +216,73 @@ function distanceToLine(point: LatLon, line: LatLon[]): number {
   }
   return best;
 }
+
+/**
+ * Every named place in Boston that could have a refill station: businesses, libraries, schools,
+ * gyms, parks. They show on the map as gray dots that signed-in users can suggest as stations.
+ */
+export const PLACES_QUERY = `[out:json][timeout:300];
+area["boundary"="administrative"]["admin_level"="8"]["wikidata"="Q100"]->.boston;
+(
+  nwr["amenity"]["name"](area.boston);
+  nwr["shop"]["name"](area.boston);
+  nwr["tourism"]["name"](area.boston);
+  nwr["leisure"]["name"](area.boston);
+  nwr["healthcare"]["name"](area.boston);
+  nwr["office"]["name"](area.boston);
+  nwr["craft"]["name"](area.boston);
+);
+out tags center;`;
+
+/** One row for LOCATION without WATER_STATION details. */
+export type Place = {
+  osmType: "node" | "way" | "relation";
+  osmId: number;
+  name: string;
+  lat: number;
+  lng: number;
+  address: string | null;
+};
+
+// The first of these a place has decides what kind of place it is (PottySpotty's import-places.ts).
+const KIND_KEYS = ["amenity", "shop", "tourism", "healthcare", "leisure", "craft", "office"] as const;
+
+// Named features that aren't somewhere a refill station would be (benches, parking, playgrounds).
+const NOT_PLACES: Partial<Record<(typeof KIND_KEYS)[number], Set<string>>> = {
+  amenity: new Set([
+    "atm", "bench", "bicycle_parking", "bicycle_rental", "bicycle_repair_station", "car_sharing",
+    "charging_station", "clock", "drinking_water", "fountain", "grave_yard", "loading_dock",
+    "motorcycle_parking", "parcel_locker", "parking", "parking_entrance", "parking_space",
+    "post_box", "recycling", "shelter", "taxi", "telephone", "vending_machine", "waste_basket",
+    "waste_disposal",
+  ]),
+  leisure: new Set([
+    "bandstand", "bleachers", "common", "dog_park", "firepit", "fitness_station", "garden",
+    "nature_reserve", "outdoor_seating", "picnic_table", "pitch", "playground", "schoolyard",
+    "slipway", "swimming_pool", "track",
+  ]),
+  tourism: new Set(["artwork", "information", "viewpoint"]),
+};
+
+/** Turns the PLACES_QUERY response into places, sorted by OSM type and id. */
+export function parsePlaces(response: OverpassResponse): Place[] {
+  const places = new Map<string, Place>();
+  for (const element of response.elements) {
+    const tags = element.tags ?? {};
+    const name = tags.name?.trim();
+    const kind = KIND_KEYS.find((key) => key in tags);
+    const point = element.lat !== undefined && element.lon !== undefined ? { lat: element.lat, lon: element.lon } : element.center;
+    if (!name || !kind || !point || NOT_PLACES[kind]?.has(tags[kind])) continue;
+    const street = [tags["addr:housenumber"], tags["addr:street"]].filter(Boolean).join(" ");
+    places.set(`${element.type}/${element.id}`, {
+      osmType: element.type,
+      osmId: element.id,
+      name,
+      lat: point.lat,
+      lng: point.lon,
+      address: street || null,
+    });
+  }
+  const order = { node: 0, way: 1, relation: 2 };
+  return [...places.values()].sort((a, b) => order[a.osmType] - order[b.osmType] || a.osmId - b.osmId);
+}
