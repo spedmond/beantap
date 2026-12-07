@@ -370,6 +370,16 @@ export function flyToUser(lat, lng) {
         padding: insets()
     });
 }
+export function mapCenter() {
+    const center = map?.getCenter() ?? {
+        lat: BOSTON_COMMON[1],
+        lng: BOSTON_COMMON[0]
+    };
+    return {
+        lat: center.lat,
+        lng: center.lng
+    };
+}
 export function resetNorth() {
     map?.easeTo({
         bearing: 0,

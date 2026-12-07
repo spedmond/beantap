@@ -298,7 +298,7 @@ describe("place import", { skip }, () => {
     // A moderator approved places[1] as a station; OSM doesn't list it as one.
     const [[{ location_id: approvedId }]] = await db.query<RowDataPacket[]>(`SELECT location_id FROM location WHERE osm_id = ${places[1].osmId}`);
     await db.query("INSERT INTO water_station (location_id, bottle_filler, fountain, seasonal) VALUES (?, TRUE, FALSE, FALSE)", [approvedId]);
-    await db.query("INSERT INTO submission (submitter_id, coords, status, location_id) SELECT 1, coords, 'approved', location_id FROM location WHERE location_id = ?", [approvedId]);
+    await db.query("INSERT INTO submission (submitter_id, coords, status, location_id, reviewed_at) SELECT 1, coords, 'approved', location_id, NOW() FROM location WHERE location_id = ?", [approvedId]);
     // OSM now also tags places[2] as a refill spot.
     const promoted = station(places[2].osmId, { name: places[2].name, lat: places[2].lat, lng: places[2].lng, bottleFiller: true });
     assert.deepEqual(await importStations(db, [fountain, promoted]), { added: 0, changed: 1, unchanged: 1, deactivated: 0 });

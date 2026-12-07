@@ -34,16 +34,70 @@ SELECT l.is_active,
  WHERE l.location_id = ?`;
 
 /**
- * "This place has a refill station", for a moderator to review. Copies the place's position, so the
- * submission still says where even if the place goes away. submission.location_id is UNIQUE, so a
- * second suggestion for the same place fails with ER_DUP_ENTRY.
- * Values: submitter's user id, notes (or null), location id.
+ * A pending suggestion about a location: a place already on the map, or a new spot added for it
+ * (see Suggestions below). Copies the location's position, so the submission still says where even
+ * if the location goes away. submission.location_id is UNIQUE, so a second suggestion for the same
+ * place fails with ER_DUP_ENTRY. Values: submitter's user id, notes (or null), location id.
  */
 export const INSERT_SUGGESTION = `
 INSERT INTO submission (submitter_id, coords, notes, location_id)
 SELECT ?, l.coords, ?, l.location_id
   FROM location l
  WHERE l.location_id = ?`;
+
+// ── Suggestions and moderation: /api/submissions ────────────────────────────────────────────────
+// A suggested new spot becomes a hidden location (source 'user_submission', is_active FALSE) with its
+// water_station row, linked from a pending submission (INSERT_SUGGESTION above). Approving one shows
+// it on the map; approving a suggestion for a place gives that place its water_station row.
+
+/** A suggested new spot, hidden until approved. Values: name, position (GeoJSON point), address (or null), created at. */
+export const INSERT_SUGGESTED_LOCATION = `
+INSERT INTO location (name, coords, address, source, is_active, created_at)
+VALUES (?, ST_GeomFromGeoJSON(?), ?, 'user_submission', FALSE, ?)`;
+
+/** The moderation queue: pending suggestions, oldest first, with who sent them and what they're about. */
+export const PENDING_SUBMISSIONS = `
+SELECT s.submission_id, s.notes, s.submitted_at,
+       ST_Latitude(s.coords) AS lat, ST_Longitude(s.coords) AS lng,
+       u.username AS submitter,
+       l.location_id, l.name, l.address, l.source,
+       w.bottle_filler, w.fountain
+  FROM submission s
+  JOIN \`user\` u ON u.user_id = s.submitter_id
+  LEFT JOIN location l ON l.location_id = s.location_id
+  LEFT JOIN water_station w ON w.location_id = s.location_id
+ WHERE s.status = 'pending'
+ ORDER BY s.submitted_at, s.submission_id`;
+
+/** A submission about to be decided, locked until the transaction ends. Values: submission id. */
+export const SUBMISSION_FOR_REVIEW = `
+SELECT s.status, s.location_id, l.source
+  FROM submission s
+  LEFT JOIN location l ON l.location_id = s.location_id
+ WHERE s.submission_id = ?
+   FOR UPDATE`;
+
+/** Approving a suggested new spot puts it on the map (places from OpenStreetMap are already active). Values: location id. */
+export const SHOW_SUGGESTED_LOCATION = `
+UPDATE location
+   SET is_active = TRUE
+ WHERE location_id = ? AND source = 'user_submission'`;
+
+/** Values: moderator's user id, reviewed at, submission id. */
+export const APPROVE_SUBMISSION = `
+UPDATE submission
+   SET status = 'approved', moderator_id = ?, reviewed_at = ?
+ WHERE submission_id = ? AND status = 'pending'`;
+
+/**
+ * Values: moderator's user id, reviewed at, the location id to keep, submission id. A rejected
+ * suggestion for an OpenStreetMap place keeps null, letting go of the place so it can be suggested
+ * again (location_id is UNIQUE); a new spot stays linked, and hidden.
+ */
+export const REJECT_SUBMISSION = `
+UPDATE submission
+   SET status = 'rejected', moderator_id = ?, reviewed_at = ?, location_id = ?
+ WHERE submission_id = ? AND status = 'pending'`;
 
 // ── Directions: GET /api/directions ─────────────────────────────────────────────────────────────
 

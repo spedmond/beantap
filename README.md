@@ -51,7 +51,7 @@ the route has the screen.
 | Favorite stations | `favorite` and `remove` click branches | Read, add, or remove a user's saved locations |
 | Account | `signIn`, `signOut`, `loadUser`, `accountView` | **Linked** to `POST /api/auth/signup`, `/login`, `/logout` and `GET /api/me` (login cookie). Still needed: password reset (needs email sending) and the account's own reports, reviews and favorites |
 | Analytics | `statsView` | Coverage and recent broken-report rankings |
-| New location and moderation | `suggest`, `moderate` branches | Pending submissions, approval and merge by location ID |
+| New location and moderation | `startPlacing`, `suggestSpot`, `openQueue`, `queueEntry`, `decide`; `mapCenter` in `map.ts` | **Linked** to `POST /api/submissions` and the moderation queue (`GET /api/submissions`, `POST /api/submissions/:id/approve` and `/reject`). Suggest a location puts a pin in the middle of the map to move onto the spot; the suggestion is saved as a hidden location until a moderator or admin approves it. The queue also holds gray-dot suggestions. Still needed: letting people see their own suggestions |
 
 For integration, hook these branches up to the team's routes once they are
 defined. Treat the demo fixtures as examples. Validate input and enforce

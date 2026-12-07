@@ -1,7 +1,7 @@
 import { stations as sampleStations, neighborhoods } from './demo-data.js';
 import type { Station as SampleStation, Status, Kind } from './demo-data.js';
 import {
-  camera, fitRoute, flyToUser, focusOn, mountMap, onCameraChange, onPlaceClick, onViewChange, PLACES_MIN_ZOOM, resetNorth,
+  camera, fitRoute, flyToUser, focusOn, mapCenter, mountMap, onCameraChange, onPlaceClick, onViewChange, PLACES_MIN_ZOOM, resetNorth,
   setBottomInset, showPins, showPlaces, showRoute, showUserHeading, showUserLocation, zoomBy, type Camera, type UserPosition, type View as MapView,
 } from './map.js';
 import { icon, type IconName } from './icons.js';
@@ -24,7 +24,11 @@ type View = 'map' | 'stats' | 'account' | 'saved';
 type Modal = 'filters' | 'route' | 'transit' | 'report' | 'suggest' | 'suggest-place' | 'moderate' | 'login' | 'signup' | 'reset';
 type Report = {name:string; status:Status; comment:string};
 type Review = {name:string; comment:string; rating:number};
-type Submission = {id:number; name:string; kind:string; address:string; result:string};
+/** A suggestion waiting in the moderation queue (GET /api/submissions). */
+type PendingSubmission = {
+  id:number; submittedAt:string; submitter:string; notes:string | null; lat:number; lng:number;
+  place:{id:number; name:string | null; address:string | null; isNew:boolean; kind:'Bottle filler' | 'Fountain' | null} | null;
+};
 
 const main = document.querySelector<HTMLElement>('#main')!;
 const dialog = document.querySelector<HTMLDialogElement>('#dialog')!;
@@ -39,7 +43,7 @@ const state = {
   kind:'Water', minutes:0, mode:'Walk', routeSearch:false, transit:'',
   user:null as User | null, normalView:localStorage.getItem(NORMAL_VIEW_KEY) === '1', rating:0, reportStatus:'Working' as Status,
   saved:new Set<number>(), reports:[] as Report[], reviews:[] as Review[],
-  submissions:[] as Submission[],
+  queue:null as PendingSubmission[] | null, // the moderation queue; null while it loads
 };
 let timer: number;
 let opener: HTMLElement | null = null;
@@ -50,7 +54,12 @@ let focused = 0; // the station the map last flew to
 let places: Place[] = []; // gray dots in the current map view
 let placeRequest: AbortController | null = null;
 let placeBox = ''; // the box the current places came from
-let resumeSuggest = false; // signing in from a place's "Log in to suggest" goes on to the suggestion
+// Signing in from a "Log in to suggest" button goes on to the suggestion: a gray dot's, or a new spot.
+let resumeAfterSignIn: 'place' | 'spot' | null = null;
+// "Suggest a location": a pin sits in the middle of the map until they choose the spot.
+let placing = false;
+let spot: {lat:number; lng:number} | null = null;
+let queueProblem = ''; // why the moderation queue couldn't load
 // On phones the list and details sit in a sheet over the map that can be pulled down out of the way.
 const phone = matchMedia('(max-width: 720px)');
 let sheetCollapsed = false;
@@ -144,7 +153,8 @@ function selectPlace(id: number) {
   const place = places.find(item => item.id === id);
   if (!place) return;
   Object.assign(state, {view:'map', selected:0, place, route:state.route?.to === id ? state.route : null});
-  resumeSuggest = false;
+  if (placing) return; // a tap while moving the map under the pin
+  resumeAfterSignIn = null;
   sheetCollapsed = false; // show what they picked
   render();
   main.querySelector<HTMLElement>('.back')?.focus();
@@ -177,6 +187,118 @@ async function suggestPlace(form: HTMLFormElement) {
     error.hidden = false;
   } finally {
     done();
+  }
+}
+
+/** "Suggest a location": a pin appears in the middle of the map, and they move the map until it's on the spot. */
+function startPlacing() {
+  if (!state.user) {
+    resumeAfterSignIn = 'spot';
+    openModal('login');
+    return;
+  }
+  Object.assign(state, {view:'map', selected:0, place:null, route:null});
+  placing = true;
+  sheetCollapsed = true; // on a phone, give the map the screen
+  render();
+  // Street level, where they are if we know (they're usually standing at the spot).
+  const here = userPosition && inBoston(userPosition) ? userPosition : mapCenter();
+  flyToUser(here.lat, here.lng);
+  main.querySelector<HTMLElement>('[data-action="use-spot"]')?.focus({preventScroll:true});
+}
+
+/** Sends a new spot (where the pin is) for a moderator to review. */
+async function suggestSpot(form: HTMLFormElement) {
+  const error = form.querySelector<HTMLElement>('#form-error')!;
+  const show = (message: string) => { error.textContent = message; error.hidden = false; };
+  if (!spot) return show('Put the pin on the map first.');
+  const data = new FormData(form);
+  const text = (key: string) => String(data.get(key) ?? '').trim();
+  const done = setBusy(form.querySelector<HTMLButtonElement>('button[type=submit]'), 'Sending…');
+  try {
+    const response = await fetch('/api/submissions', {
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({name:text('name'), kind:text('kind'), address:text('address') || undefined,
+        notes:text('notes') || undefined, lat:spot.lat, lng:spot.lng}),
+    });
+    const result = await response.json().catch(() => ({})) as ApiError;
+    if (response.status === 401) state.user = null;
+    if (!response.ok) return show(response.status === 401 ? 'Your session ended. Log in again to send it.' : problem(result, response.status));
+    placing = false;
+    spot = null;
+    dialog.close();
+    render();
+    notify('Thanks! A moderator will check it before it shows on the map.');
+  } catch {
+    show('Couldn’t reach the server. Is it running?');
+  } finally {
+    done();
+  }
+}
+
+/** Opens the moderation queue and loads what's waiting. */
+function openQueue() {
+  state.queue = null;
+  queueProblem = '';
+  openModal('moderate');
+  void loadQueue();
+}
+
+async function loadQueue() {
+  try {
+    const response = await fetch('/api/submissions');
+    const body = await response.json().catch(() => ({})) as ApiError & { submissions?: PendingSubmission[] };
+    state.queue = body.submissions ?? [];
+    queueProblem = response.ok ? '' : problem(body, response.status);
+  } catch {
+    state.queue = [];
+    queueProblem = 'Couldn’t reach the server. Is it running?';
+  }
+  if (dialog.open && dialog.querySelector('[data-form="moderate"]')) openModal('moderate');
+}
+
+/** One suggestion in the queue: what and where, the type to approve it as, and the two decisions. */
+function queueEntry(item: PendingSubmission) {
+  const place = item.place;
+  const when = new Date(item.submittedAt).toLocaleDateString('en-US', {month:'short', day:'numeric'});
+  const type = place?.kind ?? 'Bottle filler';
+  return `<div class="panel queue-item">
+    <h3>${safe(place?.name ?? 'A place that’s no longer listed')}</h3>
+    <p class="muted">${place?.isNew ? 'New spot' : 'Place on the map'} · suggested by ${safe(item.submitter)} · ${when}</p>
+    ${place?.address ? `<p>${safe(place.address)}</p>` : ''}
+    ${item.notes ? `<p>“${safe(item.notes)}”</p>` : ''}
+    <a class="link-out" href="https://www.google.com/maps/search/?api=1&amp;query=${item.lat},${item.lng}" target="_blank" rel="noopener">Check the spot on Google Maps</a>
+    ${place ? `<label>Approve as<select data-kind-for="${item.id}">${kinds.map(kind => `<option${kind === type ? ' selected' : ''}>${kind}</option>`).join('')}</select></label>` : ''}
+    <div class="actions">${place ? `<button type="button" class="primary" data-approve="${item.id}">${icon('check')}Approve</button>` : ''}<button type="button" data-reject="${item.id}">Reject</button></div>
+  </div>`;
+}
+
+/** Approves or rejects a suggestion. Approved ones show up on the map right away. */
+async function decide(id: number, decision: 'approve' | 'reject', button: HTMLButtonElement) {
+  const item = state.queue?.find(entry => entry.id === id);
+  const kind = dialog.querySelector<HTMLSelectElement>(`[data-kind-for="${id}"]`)?.value;
+  const done = setBusy(button, decision === 'approve' ? 'Approving…' : 'Rejecting…');
+  try {
+    const response = await fetch(`/api/submissions/${id}/${decision}`, {
+      method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(decision === 'approve' ? {kind} : {}),
+    });
+    const result = await response.json().catch(() => ({})) as ApiError;
+    // 409: another moderator got there first. Either way it leaves the queue.
+    if (!response.ok && response.status !== 409) {
+      done();
+      return notify(problem(result, response.status));
+    }
+    state.queue = (state.queue ?? []).filter(entry => entry.id !== id);
+    openModal('moderate');
+    dialog.querySelector<HTMLElement>('.close')?.focus();
+    notify(!response.ok ? problem(result, response.status) : decision === 'approve' ? 'Approved. It’s on the map now.' : 'Rejected.');
+    if (response.ok && decision === 'approve') {
+      places = places.filter(dot => dot.id !== item?.place?.id); // a gray dot that's now a station
+      void loadStations();
+    }
+  } catch {
+    done();
+    notify('Couldn’t reach the server. Is it running?');
   }
 }
 
@@ -222,8 +344,9 @@ async function signIn(form: HTMLFormElement, mode: 'login' | 'signup') {
     dialog.close();
     render();
     notify(mode === 'signup' ? `Welcome, ${result.user.username}! Your account is ready.` : `Signed in as ${result.user.username}.`);
-    if (resumeSuggest && state.place && !state.place.suggested) openModal('suggest-place');
-    resumeSuggest = false;
+    if (resumeAfterSignIn === 'place' && state.place && !state.place.suggested) openModal('suggest-place');
+    else if (resumeAfterSignIn === 'spot') startPlacing();
+    resumeAfterSignIn = null;
   } catch {
     error.textContent = 'Couldn’t reach the server. Is it running?';
     error.hidden = false;
@@ -577,19 +700,22 @@ function stationCard(station: Station) {
 const skeletonCards = () => Array.from({length:6}, () =>
   '<div class="station skeleton" aria-hidden="true"><span class="bone title"></span><span class="bone meta"></span></div>').join('');
 
+/** The "Suggest a location" pin: its tip marks the spot. */
+const PIN = `<svg width="36" height="46" viewBox="0 0 36 46"><path d="M18 44.5S33 29 33 18A15 15 0 0 0 3 18c0 11 15 26.5 15 26.5Z" fill="#086887" stroke="#fff" stroke-width="2.5"/><circle cx="18" cy="18" r="5.5" fill="#fff"/></svg>`;
+
 function mapPanel(items: Station[]) {
   pinned = items; // render() puts these on the map
   // Station type (bottle fillers, fountains) lives in Filters; the count shows when any are on.
   const filtersOn = [state.kind !== 'Water', state.minutes > 0, state.accessible, state.working].filter(Boolean).length;
-  return `<section class="map" aria-label="Map of Boston">
+  return `<section class="map ${placing ? 'placing' : ''}" aria-label="Map of Boston">
     <div class="map-canvas"></div>
-    <div class="map-tools">
+    ${placing ? `<div class="placing-pin" aria-hidden="true">${PIN}</div>` : `<div class="map-tools">
       <button data-action="open" aria-pressed="${state.open}">${icon('clock')}Open now</button>
       <button data-modal="filters" class="${filtersOn ? 'on' : ''}" aria-label="Filters${filtersOn ? `, ${filtersOn} on` : ''}">${icon('filters')}Filters${filtersOn ? `<span class="count" aria-hidden="true">${filtersOn}</span>` : ''}</button>
       <button data-modal="route">${icon('route')}Plan route</button>
       <button data-modal="transit">${icon('transit')}Near MBTA</button>
       ${state.routeSearch || state.transit ? `<button data-action="clear-search">${icon('close')}Clear search</button>` : ''}
-    </div>
+    </div>`}
     <div class="map-controls">
       <button class="round" data-action="locate" aria-label="${LOCATE_LABELS[locationStatus]}" title="${LOCATE_LABELS[locationStatus]}">${locateIcon()}</button>
       <button class="round" data-action="north" aria-label="Turn the map north-up" title="Turn the map north-up">${icon('north')}</button>
@@ -598,7 +724,10 @@ function mapPanel(items: Station[]) {
         <button data-action="zoom-out" aria-label="Zoom out" title="Zoom out">${icon('zoomOut')}</button>
       </div>
     </div>
-    <div class="map-bottom"><button data-modal="suggest">${icon('plus')}Suggest a location</button><button class="primary" data-action="nearest">${icon('drop')}Nearest water</button></div>
+    ${placing ? `<div class="placing-bar" role="group" aria-label="Choose the spot">
+      <p><strong>Move the map so the pin is on the refill station.</strong></p>
+      <div class="actions"><button data-action="cancel-placing">Cancel</button><button class="primary" data-action="use-spot">${icon('check')}Use this spot</button></div>
+    </div>` : `<div class="map-bottom"><button data-action="suggest-location">${icon('plus')}Suggest a location</button><button class="primary" data-action="nearest">${icon('drop')}Nearest water</button></div>`}
   </section>`;
 }
 
@@ -713,7 +842,7 @@ function accountView() {
     <div class="stack"><div class="panel"><h2>My reports</h2>${state.reports.map(report=>`<p>${safe(report.name)} ${chip(report.status)}<br>${safe(report.comment)}</p>`).join('') || '<p class="muted">Nothing yet. Reports aren’t saved between visits yet.</p>'}</div>
     <div class="panel"><h2>My reviews</h2>${state.reviews.map(review=>`<p>${safe(review.name)} ${stars(review.rating)}<br>${safe(review.comment)}</p>`).join('') || '<p class="muted">Nothing yet. Reviews aren’t saved between visits yet.</p>'}</div>
     <div class="panel"><h2>Saved stations</h2><div class="actions"><button data-view="saved">${icon('heart')}View saved stations</button></div></div>
-    <div class="panel"><h2>Location submissions</h2><div class="actions"><button data-modal="suggest">${icon('plus')}Suggest a location</button>${staffView() ? '<button data-modal="moderate">Moderation queue</button>' : ''}</div></div></div></div></section>`;
+    <div class="panel"><h2>Location submissions</h2><div class="actions"><button data-action="suggest-location">${icon('plus')}Suggest a location</button>${staffView() ? '<button data-action="open-queue">Moderation queue</button>' : ''}</div></div></div></div></section>`;
 }
 
 function savedView() {
@@ -726,6 +855,7 @@ function savedView() {
 }
 
 function render() {
+  if (state.view !== 'map') placing = false;
   const views = {map:mapView,stats:statsView,account:accountView,saved:savedView};
   main.innerHTML = views[state.view]();
   main.querySelector('h1')?.setAttribute('tabindex', '-1');
@@ -784,18 +914,18 @@ function modalContent(name: Modal): [string,string,string] {
         ${[1,2,3,4,5].map(rating=>`<button type="button" class="icon-button" data-rating="${rating}" aria-label="${rating} out of 5 stars" aria-pressed="false">${icon('star')}</button>`).join('')}</div>
         <label>Review comment<textarea name="review" rows="2" maxlength="500"></textarea></label></fieldset>`, 'Submit report'];
     case 'suggest':
-      return ['Suggest a location', `${input('name','Location name')}<label>Type<select name="kind">${options(kinds)}</select></label>
-        ${input('address','Address or map reference')}<label>Notes (optional)<textarea name="notes" maxlength="500"></textarea></label>`, 'Send to moderation'];
+      return ['Suggest a location', `<p class="note">At the pin you placed. A moderator checks each suggestion before it shows on the map.</p>
+        ${input('name','Location name','text','maxlength="255" placeholder="e.g. Bottle filler at the Y"')}<label>Type<select name="kind">${options(kinds)}</select></label>
+        <label>Address (optional)<input name="address" maxlength="255" autocomplete="street-address"></label>
+        <label>Notes (optional)<textarea name="notes" rows="3" maxlength="500" placeholder="Where exactly, when it’s open, anything that helps"></textarea></label>`, 'Send to moderation'];
     case 'suggest-place':
       return ['Suggest a refill station', `<p><strong>${safe(state.place?.name ?? '')}</strong>${state.place?.address ? `<br><span class="muted">${safe(state.place.address)}</span>` : ''}</p>
         <p class="note">A moderator checks each suggestion before it shows on the map as a station.</p>
         <label>What’s there? (optional)<textarea name="notes" rows="3" maxlength="500" placeholder="e.g. Bottle filler next to the restrooms"></textarea></label>`, 'Send suggestion'];
-    case 'moderate': {
-      const entries = state.submissions.map(item=>`<div class="panel"><h3>${safe(item.name)}</h3><p>${safe(item.kind)} · ${safe(item.address)}</p><p>${item.result}</p>
-        ${item.result==='Pending'? `<div class="actions"><button type="button" data-approve="${item.id}">Approve</button><button type="button" data-merge="${item.id}">Mark as duplicate</button></div>
-        <label>Merge into existing location<select id="merge-${item.id}">${options(stations.map(station=>station.name))}</select></label>` : ''}</div>`).join('');
-      return ['Moderation queue', entries || '<p class="empty">No submissions waiting.</p>', ''];
-    }
+    case 'moderate':
+      if (state.queue === null) return ['Moderation queue', '<p class="muted">Loading suggestions…</p>', ''];
+      if (queueProblem) return ['Moderation queue', `<p class="note">${safe(queueProblem)}</p>`, ''];
+      return ['Moderation queue', state.queue.map(queueEntry).join('') || '<p class="empty">No suggestions waiting.</p>', ''];
     case 'login':
     case 'signup':
       return [name==='login'?'Log in to RefillMap':'Create your account', `<div class="segmented" role="group" aria-label="Log in or sign up"><button type="button" data-modal="login" aria-pressed="${name==='login'}">Log in</button><button type="button" data-modal="signup" aria-pressed="${name==='signup'}">Sign up</button></div>
@@ -831,6 +961,7 @@ function clearSearch() {
 function selectStation(id: number) {
   if (state.view !== 'map') clearSearch();
   state.place = null;
+  placing = false;
   sheetCollapsed = false; // show what they picked
   if (state.selected !== id) state.route = null;
   state.selected = id;
@@ -839,7 +970,7 @@ function selectStation(id: number) {
 
 function action(name: string) {
   switch (name) {
-    case 'back-map': Object.assign(state, {view:'map', selected:0, place:null, route:null}); resumeSuggest=false; break;
+    case 'back-map': Object.assign(state, {view:'map', selected:0, place:null, route:null}); resumeAfterSignIn=null; break;
     case 'open': state.open=!state.open; state.selected=0; break;
     case 'clear-search': clearSearch(); break;
     case 'zoom-in': zoomBy(1); return;
@@ -870,7 +1001,17 @@ function action(name: string) {
       else state.saved.add(state.selected);
       break;
     case 'logout': signOut(); return;
-    case 'login-to-suggest': resumeSuggest = true; openModal('login'); return;
+    case 'login-to-suggest': resumeAfterSignIn = 'place'; openModal('login'); return;
+    case 'suggest-location': startPlacing(); return;
+    case 'cancel-placing': placing = false; spot = null; break;
+    case 'use-spot': {
+      const at = mapCenter();
+      if (!inBoston(at)) return notify('Move the pin into Boston: RefillMap covers the city.');
+      spot = at;
+      openModal('suggest');
+      return;
+    }
+    case 'open-queue': openQueue(); return;
     case 'toggle-normal-view':
       state.normalView = !state.normalView;
       if (state.normalView) localStorage.setItem(NORMAL_VIEW_KEY, '1');
@@ -887,7 +1028,7 @@ document.addEventListener('click', event=>{
   if (!(event.target instanceof Element)) return;
   const button = event.target.closest<HTMLButtonElement>('button');
   if (!button) return;
-  const {view,station,modal,action:actionName,remove,status,rating,approve,merge} = button.dataset;
+  const {view,station,modal,action:actionName,remove,status,rating,approve,reject} = button.dataset;
   if (view) {
     state.view=view as View;
     state.selected=0;
@@ -913,16 +1054,8 @@ document.addEventListener('click', event=>{
       star.classList.toggle('on', value<=state.rating);
       star.setAttribute('aria-pressed',String(value===state.rating));
     });
-  } else if (approve || merge) {
-    const item = state.submissions.find(entry=>entry.id===Number(approve || merge));
-    if (!item) return;
-    if (approve) item.result='Approved in demo';
-    else {
-      const target = dialog.querySelector<HTMLSelectElement>(`#merge-${item.id}`)!.value;
-      item.result=`Marked as duplicate of ${target}`;
-    }
-    openModal('moderate');
-    dialog.querySelector<HTMLElement>('.close')?.focus();
+  } else if (approve || reject) {
+    decide(Number(approve || reject), approve ? 'approve' : 'reject', button);
   }
 });
 
@@ -967,9 +1100,8 @@ dialog.addEventListener('submit',event=>{
       break;
     }
     case 'suggest':
-      state.submissions.push({id:state.submissions.length+1,name:value('name'),kind:value('kind'),address:value('address'),result:'Pending'});
-      notify('Location added to the demo moderation queue.');
-      break;
+      suggestSpot(form); // closes the dialog itself once sent
+      return;
     case 'login':
     case 'signup':
       signIn(form, form.dataset.form as 'login' | 'signup'); // closes the dialog itself once signed in

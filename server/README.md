@@ -83,7 +83,7 @@ imports them from there, so that file is exactly what runs.
 | `water_station` | `location_id` INT PK, `bottle_filler`, `fountain`, `seasonal` | Written by `import:osm`. |
 | `opening_hours` | `location_id`, `day_of_week`, `open_time`, `close_time`, `is_24h` | Written by `import:osm` (see [Opening hours](#opening-hours)). Only the importer uses it. |
 | `neighborhood` | `neighborhood_id`, `name`, `boundary`, `population`, `population_year`, plus `location.neighborhood_id` | Written by `import:neighborhoods`. Only the importers use it. |
-| `submission` | `submission_id`, `submitter_id`, `coords`, `notes`, `status`, `location_id` | Written by `POST /api/places/:id/suggestions`; `import:osm` reads `status`. |
+| `submission` | `submission_id`, `submitter_id`, `moderator_id`, `coords`, `notes`, `status`, `location_id`, `submitted_at`, `reviewed_at` | Written by both suggestion endpoints and the moderation queue (see below); `import:osm` reads `status`. Suggested new spots are `location` rows with `source = 'user_submission'` and `is_active = FALSE` until approved. |
 
 **Use lowercase table names** (`location`, not `LOCATION`). MySQL on a Mac ignores the case, but
 RDS runs on Linux, where `LOCATION` and `location` are different tables and the API's queries
@@ -242,6 +242,10 @@ Every response is JSON. Errors look like this:
 | GET | `/api/stations` | none | none | `200 {stations}`: every active station |
 | GET | `/api/places?bbox=west,south,east,north` | none | none | `200 {places, truncated}`: active places in the box that aren't stations (at most 3,000; the box at most 0.2° across) |
 | POST | `/api/places/:id/suggestions` | required | `{notes?}` (up to 500 characters) | `201 {suggestion}`: a pending `submission` for that place |
+| POST | `/api/submissions` | required | `{name, kind, lat, lng, address?, notes?}` (`kind` is `"Bottle filler"` or `"Fountain"`; the point in or near Boston) | `201 {suggestion}`: a new spot, hidden until approved, and its pending `submission` |
+| GET | `/api/submissions` | moderator or admin | none | `200 {submissions}`: every pending suggestion, oldest first |
+| POST | `/api/submissions/:id/approve` | moderator or admin | `{kind}` | `200 {submission}`: the location becomes a station on the map; `409` if already decided |
+| POST | `/api/submissions/:id/reject` | moderator or admin | none | `200 {submission}`: a rejected place can be suggested again; a rejected new spot stays hidden |
 | GET | `/api/directions?from=lat,lng&to=<location id>` | none | none | `200 {route}`: a walking route; `503` with `reason: "not_configured"` when there's no `ORS_API_KEY` |
 
 `user` is `{ "id": 3, "username": "eddie", "email": "eddie@example.com", "role": "user", "createdAt": "2026-12-06T17:23:15.000Z" }`.
@@ -249,6 +253,8 @@ Every response is JSON. Errors look like this:
 Each station is `{ "id": 51, "name": "Bottle filler at Boston Common", "lat": 42.35538, "lng": -71.06391, "bottleFiller": true, "fountain": true, "seasonal": false }`.
 
 Each place is `{ "id": 1680, "name": "Frog Pond Café", "lat": 42.3561, "lng": -71.0659, "address": null, "suggested": false }`. `suggested` is true while a suggestion waits for a moderator.
+
+Each pending submission is `{ "id": 7, "submittedAt": "…", "submitter": "walker", "notes": "By the lockers", "lat": 42.3398, "lng": -71.0892, "place": { "id": 6307, "name": "Gym water fountain", "address": null, "isNew": true, "kind": "Bottle filler" } }`. `isNew` is false for a gray-dot place, whose `kind` is null until a moderator picks one when approving.
 
 A route is `{ "coordinates": [[lng, lat], …], "distance": 420, "duration": 302, "steps": [{ "instruction": "Turn left onto Fenway", "distance": 78 }] }`
 (meters and seconds). It comes from HeiGIT's OpenRouteService (foot-walking) at
@@ -275,11 +281,11 @@ work that isn't built yet. Approving one should add the place's `water_station` 
 | --- | --- |
 | `400` | Invalid input (see `fields`) |
 | `401` | Wrong email or password, or not signed in |
-| `403` | Request came from another website |
-| `409` | Username or email already taken; place already suggested or already a station |
+| `403` | Request came from another website, or needs a moderator or admin |
+| `409` | Username or email already taken; place already suggested or already a station; suggestion already approved or rejected |
 | `413` | Body over 64 KB |
 | `415` | Body isn't JSON (send `Content-Type: application/json`) |
-| `429` | Too many attempts: 10 logins per email or 30 per IP per 15 minutes, 10 sign-ups per IP per hour, 20 suggestions per user per hour |
+| `429` | Too many attempts: 10 logins per email or 30 per IP per 15 minutes, 10 sign-ups per IP per hour, 20 suggestions per user per hour (gray dots and new spots together) |
 
 ### Try it with curl
 

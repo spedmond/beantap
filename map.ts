@@ -277,6 +277,12 @@ export function flyToUser(lat: number, lng: number) {
   map?.flyTo({ center: [lng, lat], zoom: Math.max(map.getZoom(), 16), bearing: 0, pitch: 0, padding: insets() });
 }
 
+/** The point the map is centered on (above the phone's sheet): under the "Suggest a location" pin. */
+export function mapCenter() {
+  const center = map?.getCenter() ?? { lat: BOSTON_COMMON[1], lng: BOSTON_COMMON[0] };
+  return { lat: center.lat, lng: center.lng };
+}
+
 /** Turns the map north-up and flat again, without moving it. */
 export function resetNorth() {
   map?.easeTo({ bearing: 0, pitch: 0 });

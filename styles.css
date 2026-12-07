@@ -329,6 +329,26 @@ nav button[aria-current="page"] { background: var(--pale); color: var(--blue); }
   font-size: var(--text-xs); line-height: 1; font-weight: 700;
 }
 
+/* "Suggest a location": a pin fixed over the middle of the map (above the phone's sheet), its tip
+   on the spot, and a bar to confirm or cancel where the bottom buttons were. */
+.placing-pin {
+  position: absolute; left: 50%; top: calc((100% - var(--sheet-visible, 0px)) / 2); z-index: 2;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  filter: drop-shadow(0 2px 3px rgb(15 40 52 / 0.35));
+}
+.placing-pin svg { display: block; }
+.map.placing .map-pin { pointer-events: none; } /* station pins stay put under a dragging finger */
+.placing-bar {
+  position: absolute; z-index: 2; left: 50%; bottom: var(--space-4);
+  width: min(440px, calc(100% - 2 * var(--space-4)));
+  transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-lg);
+}
+.placing-bar .actions { justify-content: flex-end; }
+
 /* Map controls, top right under the filter row: locate, compass, zoom (as in PottySpotty). */
 .map-controls {
   position: absolute; right: var(--space-4); top: calc(var(--space-4) + var(--control) + var(--space-3));
@@ -555,6 +575,7 @@ fieldset label.inline input { width: auto; min-height: 0; }
   /* One row of map buttons that scrolls sideways instead of wrapping. */
   .map-tools { left: 0; right: 0; padding: 0 var(--space-3); flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .map-tools::-webkit-scrollbar { display: none; }
+  .placing-bar { bottom: calc(var(--sheet-visible, 0px) + var(--space-3)); width: calc(100% - 2 * var(--space-3)); }
   /* The bottom buttons and the map credit ride just above the sheet. */
   .map-bottom {
     left: var(--space-3); right: var(--space-3);

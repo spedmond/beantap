@@ -56,10 +56,13 @@ CREATE TABLE opening_hours (
 CREATE TABLE submission (
   submission_id INT AUTO_INCREMENT PRIMARY KEY,
   submitter_id  INT NOT NULL,
+  moderator_id  INT,
   coords        POINT NOT NULL SRID 4326,
   notes         VARCHAR(500),
   status        ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
   location_id   INT UNIQUE,
   submitted_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY (location_id) REFERENCES location (location_id) ON DELETE SET NULL
+  reviewed_at   DATETIME,
+  FOREIGN KEY (location_id) REFERENCES location (location_id) ON DELETE SET NULL,
+  CHECK (status = 'pending' OR reviewed_at IS NOT NULL)
 );

@@ -81,3 +81,11 @@ export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!c.get("user")) return jsonError(c, 401, "Sign in first.");
   await next();
 };
+
+/** Moderators and admins only. (An admin's "normal view" on the site changes what it shows, not this.) */
+export const requireStaff: MiddlewareHandler<AppEnv> = async (c, next) => {
+  const user = c.get("user");
+  if (!user) return jsonError(c, 401, "Sign in first.");
+  if (user.role !== "moderator" && user.role !== "admin") return jsonError(c, 403, "Only moderators and admins can do that.");
+  await next();
+};

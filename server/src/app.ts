@@ -11,6 +11,7 @@ import { authRoutes } from "./routes/auth.ts";
 import { directionsRoutes } from "./routes/directions.ts";
 import { placeRoutes } from "./routes/places.ts";
 import { stationRoutes } from "./routes/stations.ts";
+import { submissionRoutes } from "./routes/submissions.ts";
 import { serveFrontend, serveVendor } from "./static.ts";
 
 export type AppDeps = {
@@ -49,6 +50,7 @@ export function createApp({ db, config, frontendDir, limiter = new RateLimiter()
   app.get("/api/me", requireUser, (c) => c.json({ user: c.get("user") }));
   app.route("/api/stations", stationRoutes({ db }));
   app.route("/api/places", placeRoutes({ db, limiter }));
+  app.route("/api/submissions", submissionRoutes({ db, limiter }));
   app.route("/api/directions", directionsRoutes({ db, config, limiter, fetch: fetchImpl }));
 
   app.all("/api/*", (c) => jsonError(c, 404, "Not found."));
