@@ -5,6 +5,7 @@ import { secureHeaders } from "hono/secure-headers";
 import type { Pool } from "mysql2/promise";
 import type { Config } from "./config.ts";
 import { jsonError, loadUser, originCheck, requireUser, type AppEnv } from "./http.ts";
+import * as sql from "./queries.ts";
 import { RateLimiter } from "./rateLimit.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { directionsRoutes } from "./routes/directions.ts";
@@ -36,7 +37,7 @@ export function createApp({ db, config, frontendDir, limiter = new RateLimiter()
 
   app.get("/api/health", async (c) => {
     try {
-      await db.query("SELECT 1");
+      await db.query(sql.PING);
       return c.json({ status: "ok", database: "up" });
     } catch (error) {
       console.error("Health check: database unreachable:", (error as Error).message);

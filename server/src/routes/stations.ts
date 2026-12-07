@@ -2,6 +2,7 @@
 import { Hono } from "hono";
 import type { Pool, RowDataPacket } from "mysql2/promise";
 import type { AppEnv } from "../http.ts";
+import * as sql from "../queries.ts";
 
 export type StationSummary = {
   id: number;
@@ -17,13 +18,7 @@ export function stationRoutes({ db }: { db: Pool }) {
   const app = new Hono<AppEnv>();
 
   app.get("/", async (c) => {
-    const [rows] = await db.query<RowDataPacket[]>(
-      `SELECT l.location_id, l.name, ST_Latitude(l.coords) AS lat, ST_Longitude(l.coords) AS lng,
-              w.bottle_filler, w.fountain, w.seasonal
-         FROM location l JOIN water_station w ON w.location_id = l.location_id
-        WHERE l.is_active
-        ORDER BY l.location_id`,
-    );
+    const [rows] = await db.query<RowDataPacket[]>(sql.LIST_STATIONS);
     const stations: StationSummary[] = rows.map((row) => ({
       id: row.location_id,
       name: row.name ?? "Water station", // name is optional in the schema

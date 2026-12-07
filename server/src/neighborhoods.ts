@@ -1,6 +1,7 @@
 // Boston's neighborhoods (outlines and 2020 population) for the team's neighborhood table, and which
 // neighborhood each location is in.
 import type { Connection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import * as sql from "./queries.ts";
 
 /** Columns the importer reads and writes. The tables come from the team's DDL. */
 export const NEIGHBORHOOD_COLUMNS: Record<string, string[]> = {
@@ -61,26 +62,19 @@ export async function importNeighborhoods(db: Connection, neighborhoods: Neighbo
   const result: NeighborhoodResult = { added: 0, changed: 0, unchanged: 0 };
   await db.beginTransaction();
   try {
-    const [rows] = await db.query<RowDataPacket[]>("SELECT name FROM neighborhood");
+    const [rows] = await db.query<RowDataPacket[]>(sql.NEIGHBORHOOD_NAMES);
     const existing = new Set(rows.map((row) => row.name as string));
     for (const { name, population, populationYear, boundary } of neighborhoods) {
       const shape = JSON.stringify(boundary);
       if (!existing.has(name)) {
-        await db.execute(
-          "INSERT INTO neighborhood (name, boundary, population, population_year) VALUES (?, ST_GeomFromGeoJSON(?), ?, ?)",
-          [name, shape, population, populationYear],
-        );
+        await db.execute(sql.INSERT_NEIGHBORHOOD, [name, shape, population, populationYear]);
         result.added++;
         continue;
       }
-      // Only rows that differ are written, so the team's UPDATE triggers only fire then.
-      const [update] = await db.execute<ResultSetHeader>(
-        `UPDATE neighborhood SET boundary = ST_GeomFromGeoJSON(?), population = ?, population_year = ?
-          WHERE name = ?
-            AND NOT (ST_AsBinary(boundary) = ST_AsBinary(ST_GeomFromGeoJSON(?))
-                     AND population <=> ? AND population_year <=> ?)`,
-        [shape, population, populationYear, name, shape, population, populationYear],
-      );
+      // Only rows that differ are written, so an UPDATE trigger (if the team adds one) fires only then.
+      const [update] = await db.execute<ResultSetHeader>(sql.UPDATE_NEIGHBORHOOD_IF_CHANGED, [
+        shape, population, populationYear, name, shape, population, populationYear,
+      ]);
       if (update.affectedRows) result.changed++;
       else result.unchanged++;
     }
@@ -125,9 +119,7 @@ export function findNeighborhood(shapes: Shape[], lat: number, lng: number): num
  * Treating longitude and latitude as flat is off by centimeters at most along the City's short edges.
  */
 export async function assignNeighborhoods(db: Connection): Promise<AssignResult> {
-  const [outlines] = await db.query<RowDataPacket[]>(
-    "SELECT neighborhood_id, ST_AsGeoJSON(boundary) AS shape FROM neighborhood ORDER BY neighborhood_id",
-  );
+  const [outlines] = await db.query<RowDataPacket[]>(sql.NEIGHBORHOOD_OUTLINES);
   const shapes: Shape[] = outlines.map((row) => {
     const shape = typeof row.shape === "string" ? JSON.parse(row.shape) : row.shape; // GeoJSON: longitude first
     const polygons: number[][][][] = shape.type === "Polygon" ? [shape.coordinates] : shape.coordinates;
@@ -137,9 +129,7 @@ export async function assignNeighborhoods(db: Connection): Promise<AssignResult>
     return { id: row.neighborhood_id, polygons, box: [Math.min(...lngs), Math.min(...lats), Math.max(...lngs), Math.max(...lats)] };
   });
 
-  const [locations] = await db.query<RowDataPacket[]>(
-    "SELECT location_id, neighborhood_id, ST_Latitude(coords) AS lat, ST_Longitude(coords) AS lng FROM location",
-  );
+  const [locations] = await db.query<RowDataPacket[]>(sql.LOCATION_POINTS);
   const result: AssignResult = { inNeighborhood: 0, outside: 0, changed: 0 };
   const changes: [number, number | null][] = [];
   for (const { location_id, neighborhood_id, lat, lng } of locations) {
@@ -154,11 +144,7 @@ export async function assignNeighborhoods(db: Connection): Promise<AssignResult>
     // 500 rows per UPDATE, so a first run over 6,000 places is a dozen round trips.
     for (let i = 0; i < changes.length; i += 500) {
       const batch = changes.slice(i, i + 500);
-      await db.query(
-        `UPDATE location SET neighborhood_id = CASE location_id ${batch.map(() => "WHEN ? THEN ?").join(" ")} END
-          WHERE location_id IN (?)`,
-        [...batch.flat(), batch.map(([id]) => id)],
-      );
+      await db.query(sql.setNeighborhoods(batch.length), [...batch.flat(), batch.map(([id]) => id)]);
     }
     await db.commit();
   } catch (error) {

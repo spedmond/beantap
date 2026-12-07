@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import type { Pool, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { z } from "zod";
 import { type AppEnv, jsonError, readJson, requireUser } from "../http.ts";
+import * as sql from "../queries.ts";
 import type { RateLimiter } from "../rateLimit.ts";
 
 export type PlaceSummary = {
@@ -44,16 +45,7 @@ export function placeRoutes({ db, limiter }: { db: Pool; limiter: RateLimiter })
     const [west, south, east, north] = box;
     // WKT in SRID 4326 is latitude first.
     const area = `POLYGON((${south} ${west}, ${south} ${east}, ${north} ${east}, ${north} ${west}, ${south} ${west}))`;
-    const [rows] = await db.query<RowDataPacket[]>(
-      `SELECT l.location_id, l.name, l.address, ST_Latitude(l.coords) AS lat, ST_Longitude(l.coords) AS lng,
-              EXISTS (SELECT 1 FROM submission s WHERE s.location_id = l.location_id AND s.status = 'pending') AS suggested
-         FROM location l
-        WHERE l.is_active
-          AND ST_Within(l.coords, ST_GeomFromText(?, 4326))
-          AND NOT EXISTS (SELECT 1 FROM water_station w WHERE w.location_id = l.location_id)
-        LIMIT ${PLACE_LIMIT}`,
-      [area],
-    );
+    const [rows] = await db.query<RowDataPacket[]>(sql.PLACES_IN_AREA, [area, PLACE_LIMIT]);
     const places: PlaceSummary[] = rows.map((row) => ({
       id: row.location_id,
       name: row.name ?? "Unnamed place",
@@ -75,21 +67,13 @@ export function placeRoutes({ db, limiter }: { db: Pool; limiter: RateLimiter })
     const body = await readJson(c, Suggestion);
     if (body instanceof Response) return body;
 
-    const [[place]] = await db.query<RowDataPacket[]>(
-      `SELECT l.is_active, EXISTS (SELECT 1 FROM water_station w WHERE w.location_id = l.location_id) AS is_station
-         FROM location l WHERE l.location_id = ?`,
-      [id],
-    );
+    const [[place]] = await db.query<RowDataPacket[]>(sql.PLACE_STATUS, [id]);
     if (!place || Number(place.is_active) === 0) return jsonError(c, 404, "No such place.");
     if (Number(place.is_station) === 1) return jsonError(c, 409, "This place is already a refill station.");
 
     try {
       // The submission keeps the place's position, so it still says where even if the place goes away.
-      const [insert] = await db.query<ResultSetHeader>(
-        `INSERT INTO submission (submitter_id, coords, notes, location_id)
-         SELECT ?, l.coords, ?, l.location_id FROM location l WHERE l.location_id = ?`,
-        [user.id, body.notes || null, id],
-      );
+      const [insert] = await db.query<ResultSetHeader>(sql.INSERT_SUGGESTION, [user.id, body.notes || null, id]);
       return c.json({ suggestion: { id: insert.insertId, placeId: id, status: "pending" } }, 201);
     } catch (error) {
       // submission.location_id is UNIQUE: one suggestion per place.

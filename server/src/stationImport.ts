@@ -1,6 +1,7 @@
 // Writes OpenStreetMap stations into the team's location and water_station tables.
 import type { Connection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type { Station } from "./osm.ts";
+import * as sql from "./queries.ts";
 import type { Column } from "./schema.ts";
 
 /** Columns the importer reads and writes. The tables come from the team's DDL. */
@@ -45,15 +46,8 @@ export async function importStations(
 
   await db.beginTransaction();
   try {
-    // Current values, so only rows that differ get written (and the team's UPDATE triggers only fire then).
-    const [rows] = await db.query<RowDataPacket[]>(
-      `SELECT l.location_id, l.osm_type, l.osm_id, l.is_active, l.name, l.address, l.opening_hours_raw,
-              ST_Latitude(l.coords) AS lat, ST_Longitude(l.coords) AS lng,
-              w.location_id AS station_id, w.bottle_filler, w.fountain, w.seasonal,
-              EXISTS (SELECT 1 FROM submission s WHERE s.location_id = l.location_id AND s.status = 'approved') AS approved
-         FROM location l LEFT JOIN water_station w ON w.location_id = l.location_id
-        WHERE l.source = 'osm'`,
-    );
+    // Current values, so only rows that differ get written (an UPDATE trigger, if the team adds one, fires only then).
+    const [rows] = await db.query<RowDataPacket[]>(sql.OSM_LOCATIONS_FOR_STATIONS);
     // Every OSM location, so a place (gray dot) that OSM now tags as a station gains its water_station row.
     const existing = new Map(rows.map((row) => [`${row.osm_type}/${row.osm_id}`, row]));
     // Only stations OSM gave us can leave with OSM; places belong to import:places.
@@ -79,15 +73,10 @@ export async function importStations(
 
       const row = existing.get(key);
       if (!row) {
-        const [insert] = await db.execute<ResultSetHeader>(
-          `INSERT INTO location (osm_type, osm_id, name, coords, address, opening_hours_raw, source, is_active, created_at)
-           VALUES (?, ?, ?, ST_GeomFromGeoJSON(?), ?, ?, 'osm', TRUE, ?)`,
-          [fit(station.osmType, "osm_type"), station.osmId, name, point, address, hours, createdAt],
-        );
-        await db.execute(
-          "INSERT INTO water_station (location_id, bottle_filler, fountain, seasonal) VALUES (?, ?, ?, ?)",
-          [insert.insertId, ...flags],
-        );
+        const [insert] = await db.execute<ResultSetHeader>(sql.INSERT_STATION_LOCATION, [
+          fit(station.osmType, "osm_type"), station.osmId, name, point, address, hours, createdAt,
+        ]);
+        await db.execute(sql.INSERT_WATER_STATION, [insert.insertId, ...flags]);
         result.added++;
         continue;
       }
@@ -95,19 +84,12 @@ export async function importStations(
       const moved = Math.abs(row.lat - station.lat) > 1e-9 || Math.abs(row.lng - station.lng) > 1e-9;
       const locationChanged = moved || row.name !== name || row.address !== address || row.opening_hours_raw !== hours;
       if (locationChanged) {
-        await db.execute(
-          "UPDATE location SET name = ?, coords = ST_GeomFromGeoJSON(?), address = ?, opening_hours_raw = ? WHERE location_id = ?",
-          [name, point, address, hours, row.location_id],
-        );
+        await db.execute(sql.UPDATE_STATION_LOCATION, [name, point, address, hours, row.location_id]);
       }
       const stationChanged = row.station_id === null
         || flags.some((flag, i) => flag !== Number([row.bottle_filler, row.fountain, row.seasonal][i]));
       if (stationChanged) {
-        await db.execute(
-          `INSERT INTO water_station (location_id, bottle_filler, fountain, seasonal) VALUES (?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE bottle_filler = ?, fountain = ?, seasonal = ?`,
-          [row.location_id, ...flags, ...flags],
-        );
+        await db.execute(sql.UPSERT_WATER_STATION, [row.location_id, ...flags, ...flags]);
       }
       if (locationChanged || stationChanged) result.changed++;
       else result.unchanged++;
@@ -115,7 +97,7 @@ export async function importStations(
 
     const gone = active.filter((row) => !imported.has(`${row.osm_type}/${row.osm_id}`)).map((row) => row.location_id);
     if (gone.length) {
-      await db.query("UPDATE location SET is_active = FALSE WHERE location_id IN (?)", [gone]);
+      await db.query(sql.DEACTIVATE_LOCATIONS, [gone]);
       result.deactivated = gone.length;
     }
 

@@ -71,6 +71,10 @@ again after 7 days) and delete it after the semester.
 Names and columns the API and the import scripts read and write. The team's DDL can add more
 columns; `db:check` reports any missing from the tables the API uses.
 
+Every SQL statement the server and its scripts run is in [`src/queries.ts`](src/queries.ts),
+grouped by feature, each with what it does and what its `?` values are. The rest of the code
+imports them from there, so that file is exactly what runs.
+
 | Table | Columns | Notes |
 | --- | --- | --- |
 | `user` | `user_id` INT AUTO_INCREMENT, `username`, `email`, `password_hash`, `role` ENUM('user','moderator','admin'), `created_at` DATETIME | UNIQUE `username` and `email`. `password_hash` needs VARCHAR(255). Emails are stored lowercase. |

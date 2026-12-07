@@ -6,6 +6,7 @@ import type { Pool, RowDataPacket } from "mysql2/promise";
 import type { Config } from "../config.ts";
 import { fetchWalkingRoute, isNearBoston } from "../directions.ts";
 import { type AppEnv, clientIp, jsonError } from "../http.ts";
+import * as sql from "../queries.ts";
 import type { RateLimiter } from "../rateLimit.ts";
 
 const ONE_HOUR = 60 * 60;
@@ -26,10 +27,7 @@ export function directionsRoutes(deps: { db: Pool; config: Config; limiter: Rate
       return jsonError(c, 429, "That's a lot of directions. Try again in a few minutes.");
     }
 
-    const [[place]] = await db.query<RowDataPacket[]>(
-      "SELECT ST_Latitude(coords) AS lat, ST_Longitude(coords) AS lng FROM location WHERE location_id = ? AND is_active",
-      [to],
-    );
+    const [[place]] = await db.query<RowDataPacket[]>(sql.LOCATION_COORDS, [to]);
     if (!place) return jsonError(c, 404, "No such place.");
 
     const result = await fetchWalkingRoute(config.orsApiKey, { lat, lng }, { lat: place.lat, lng: place.lng }, deps.fetch);

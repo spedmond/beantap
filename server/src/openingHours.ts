@@ -1,6 +1,7 @@
 // Turns OpenStreetMap opening_hours text (location.opening_hours_raw) into the team's opening_hours
 // rows: one per day, 1 = Sunday … 7 = Saturday like MySQL's DAYOFWEEK().
 import type { Connection, RowDataPacket } from "mysql2/promise";
+import * as sql from "./queries.ts";
 
 /** Columns the hours sync reads and writes. The tables come from the team's DDL. */
 export const HOURS_COLUMNS: Record<string, string[]> = {
@@ -82,12 +83,8 @@ export async function syncOpeningHours(db: Connection): Promise<HoursResult> {
   const result: HoursResult = { parsed: 0, unparsed: 0, changed: 0 };
   await db.beginTransaction();
   try {
-    const [locations] = await db.query<RowDataPacket[]>(
-      "SELECT location_id, opening_hours_raw FROM location WHERE source = 'osm'",
-    );
-    const [rows] = await db.query<RowDataPacket[]>(
-      "SELECT location_id, day_of_week, open_time, close_time, is_24h FROM opening_hours ORDER BY day_of_week",
-    );
+    const [locations] = await db.query<RowDataPacket[]>(sql.OSM_HOURS_TEXT);
+    const [rows] = await db.query<RowDataPacket[]>(sql.ALL_OPENING_HOURS);
     const existing = new Map<number, DayHours[]>();
     for (const row of rows) {
       const list = existing.get(row.location_id) ?? [];
@@ -102,12 +99,9 @@ export async function syncOpeningHours(db: Connection): Promise<HoursResult> {
       const wanted = parsed ?? [];
       if (key(wanted) === key(existing.get(location_id) ?? [])) continue;
 
-      await db.execute("DELETE FROM opening_hours WHERE location_id = ?", [location_id]);
+      await db.execute(sql.DELETE_OPENING_HOURS, [location_id]);
       for (const { day, open, close, is24h } of wanted) {
-        await db.execute(
-          "INSERT INTO opening_hours (location_id, day_of_week, open_time, close_time, is_24h) VALUES (?, ?, ?, ?, ?)",
-          [location_id, day, open, close, is24h],
-        );
+        await db.execute(sql.INSERT_OPENING_HOURS, [location_id, day, open, close, is24h]);
       }
       result.changed++;
     }

@@ -3,6 +3,7 @@ import mysql, { type RowDataPacket } from "mysql2/promise";
 import { loadConfig, loadEnvFile } from "../src/config.ts";
 import { connectionOptions } from "../src/db.ts";
 import { explainDbError } from "../src/dbErrors.ts";
+import * as sql from "../src/queries.ts";
 import { checkTables, describeProblems, readColumns } from "../src/schema.ts";
 import { STATION_COLUMNS } from "../src/stationImport.ts";
 
@@ -35,11 +36,8 @@ async function main() {
     connectTimeout: 10_000,
   });
   try {
-    const [[info]] = await connection.query<RowDataPacket[]>(
-      `SELECT VERSION() AS version, DATABASE() AS db, @@character_set_database AS charset,
-              @@log_bin AS logBin, @@log_bin_trust_function_creators AS trustCreators, @@event_scheduler AS events`,
-    );
-    const [[ssl]] = await connection.query<RowDataPacket[]>("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+    const [[info]] = await connection.query<RowDataPacket[]>(sql.SERVER_INFO);
+    const [[ssl]] = await connection.query<RowDataPacket[]>(sql.SSL_CIPHER);
 
     pass(`Connected: MySQL ${info.version}`);
     if (ssl?.Value) pass(`Encrypted (${ssl.Value})`);

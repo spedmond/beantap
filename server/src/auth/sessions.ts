@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Pool } from "mysql2/promise";
-import { toUser, USER_COLUMNS, type User } from "./users.ts";
+import * as sql from "../queries.ts";
+import { toUser, type User } from "./users.ts";
 
 // A session is a random token the client keeps (a cookie for the website, a stored string for
 // the iOS app). The database keeps only the token's SHA-256, so the session table can't be used
@@ -18,30 +19,19 @@ export async function createSession(db: Pool, userId: number, now = new Date()) 
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(now.getTime() + SESSION_DAYS * DAY_MS);
   // Tidy this user's expired sessions while we're here.
-  await db.execute("DELETE FROM `session` WHERE user_id = ? AND expires_at <= ?", [userId, now]);
-  await db.execute("INSERT INTO `session` (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)", [
-    hashToken(token),
-    userId,
-    now,
-    expiresAt,
-  ]);
+  await db.execute(sql.DELETE_EXPIRED_SESSIONS, [userId, now]);
+  await db.execute(sql.INSERT_SESSION, [hashToken(token), userId, now, expiresAt]);
   return { token, expiresAt };
 }
 
 /** The user a token belongs to, or null if it's malformed, unknown or expired. */
 export async function findSessionUser(db: Pool, token: string, now = new Date()): Promise<User | null> {
   if (!TOKEN_PATTERN.test(token)) return null;
-  const [rows] = await db.execute<Parameters<typeof toUser>[0][]>(
-    `SELECT ${USER_COLUMNS}
-       FROM \`session\` s JOIN \`user\` u ON u.user_id = s.user_id
-      WHERE s.token_hash = ? AND s.expires_at > ?
-      LIMIT 1`,
-    [hashToken(token), now],
-  );
+  const [rows] = await db.execute<Parameters<typeof toUser>[0][]>(sql.USER_BY_SESSION, [hashToken(token), now]);
   return rows[0] ? toUser(rows[0]) : null;
 }
 
 export async function deleteSession(db: Pool, token: string): Promise<void> {
   if (!TOKEN_PATTERN.test(token)) return;
-  await db.execute("DELETE FROM `session` WHERE token_hash = ?", [hashToken(token)]);
+  await db.execute(sql.DELETE_SESSION, [hashToken(token)]);
 }

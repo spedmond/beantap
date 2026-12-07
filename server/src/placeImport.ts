@@ -2,6 +2,7 @@
 // gray dots, which signed-in users can suggest as refill stations.
 import type { Connection, ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import type { Place } from "./osm.ts";
+import * as sql from "./queries.ts";
 import type { TextLimits } from "./stationImport.ts";
 
 /** Columns the importer reads and writes. The tables come from the team's DDL. */
@@ -40,13 +41,7 @@ export async function importPlaces(
 
   await db.beginTransaction();
   try {
-    const [rows] = await db.query<RowDataPacket[]>(
-      `SELECT l.location_id, l.osm_type, l.osm_id, l.is_active, l.name, l.address,
-              ST_Latitude(l.coords) AS lat, ST_Longitude(l.coords) AS lng,
-              w.location_id IS NOT NULL AS is_station
-         FROM location l LEFT JOIN water_station w ON w.location_id = l.location_id
-        WHERE l.source = 'osm'`,
-    );
+    const [rows] = await db.query<RowDataPacket[]>(sql.OSM_LOCATIONS_FOR_PLACES);
     const existing = new Map(rows.map((row) => [`${row.osm_type}/${row.osm_id}`, row]));
     const active = rows.filter((row) => Number(row.is_active) === 1 && Number(row.is_station) === 0);
     // A cut-off download would otherwise mark most of Boston inactive.
@@ -77,10 +72,7 @@ export async function importPlaces(
         row.name !== name || row.address !== address ||
         Math.abs(row.lat - place.lat) > 1e-9 || Math.abs(row.lng - place.lng) > 1e-9
       ) {
-        await db.execute(
-          "UPDATE location SET name = ?, coords = ST_GeomFromGeoJSON(?), address = ? WHERE location_id = ?",
-          [name, point, address, row.location_id],
-        );
+        await db.execute(sql.UPDATE_PLACE_LOCATION, [name, point, address, row.location_id]);
         result.changed++;
       } else {
         result.unchanged++;
@@ -89,17 +81,13 @@ export async function importPlaces(
 
     for (let i = 0; i < additions.length; i += BATCH) {
       const batch = additions.slice(i, i + BATCH);
-      const [insert] = await db.query<ResultSetHeader>(
-        `INSERT INTO location (osm_type, osm_id, name, coords, address, source, is_active, created_at)
-         VALUES ${batch.map(() => "(?, ?, ?, ST_GeomFromGeoJSON(?), ?, 'osm', TRUE, ?)").join(", ")}`,
-        batch.flat(),
-      );
+      const [insert] = await db.query<ResultSetHeader>(sql.insertPlaces(batch.length), batch.flat());
       result.added += insert.affectedRows;
     }
 
     const gone = active.filter((row) => !imported.has(`${row.osm_type}/${row.osm_id}`)).map((row) => row.location_id);
     for (let i = 0; i < gone.length; i += BATCH) {
-      await db.query("UPDATE location SET is_active = FALSE WHERE location_id IN (?)", [gone.slice(i, i + BATCH)]);
+      await db.query(sql.DEACTIVATE_LOCATIONS, [gone.slice(i, i + BATCH)]);
     }
     result.deactivated = gone.length;
 

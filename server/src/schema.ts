@@ -1,13 +1,11 @@
 // Compares the database's tables with the columns the API needs. Used by db:check and import:osm.
 import type { Connection, Pool, RowDataPacket } from "mysql2/promise";
+import * as sql from "./queries.ts";
 
 export type Column = { table: string; column: string; maxLength: number | null };
 
 export async function readColumns(db: Pool | Connection): Promise<Column[]> {
-  const [rows] = await db.query<RowDataPacket[]>(
-    `SELECT TABLE_NAME AS t, COLUMN_NAME AS c, CHARACTER_MAXIMUM_LENGTH AS len
-       FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()`,
-  );
+  const [rows] = await db.query<RowDataPacket[]>(sql.TABLE_COLUMNS);
   return rows.map((row) => ({ table: row.t, column: row.c, maxLength: row.len === null ? null : Number(row.len) }));
 }
 
