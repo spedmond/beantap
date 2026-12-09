@@ -5,7 +5,8 @@ import * as sql from "./queries.ts";
 
 /** Columns the hours sync reads and writes. The tables come from the team's DDL. */
 export const HOURS_COLUMNS: Record<string, string[]> = {
-  opening_hours: ["location_id", "day_of_week", "open_time", "close_time", "is_24h"],
+  // review_id and submission_id mark hours users sent, which the sync leaves alone (npm run db:objects adds them).
+  opening_hours: ["location_id", "day_of_week", "open_time", "close_time", "is_24h", "review_id", "submission_id"],
   location: ["location_id", "opening_hours_raw", "source"],
 };
 
@@ -77,7 +78,8 @@ const key = (rows: DayHours[]) => JSON.stringify(rows.map((r) => [r.day, r.open,
 
 /**
  * Makes the opening_hours rows of every OSM location match its opening_hours_raw: rows for text that
- * parses, none otherwise. Leaves user-submitted locations alone. Writes only locations that differ.
+ * parses, none otherwise. Leaves user-submitted locations alone, and locations whose hours a user
+ * sent with a review or an approved suggestion. Writes only locations that differ.
  */
 export async function syncOpeningHours(db: Connection): Promise<HoursResult> {
   const result: HoursResult = { parsed: 0, unparsed: 0, changed: 0 };
@@ -86,6 +88,8 @@ export async function syncOpeningHours(db: Connection): Promise<HoursResult> {
     const [locations] = await db.query<RowDataPacket[]>(sql.OSM_HOURS_TEXT);
     const [rows] = await db.query<RowDataPacket[]>(sql.ALL_OPENING_HOURS);
     const existing = new Map<number, DayHours[]>();
+    // A location with hours a user sent (in a review or a suggestion) keeps them: people on the ground beat the import.
+    const fromUsers = new Set(rows.filter((row) => row.review_id !== null || row.submission_id !== null).map((row) => row.location_id as number));
     for (const row of rows) {
       const list = existing.get(row.location_id) ?? [];
       list.push({ day: row.day_of_week, open: row.open_time, close: row.close_time, is24h: Boolean(row.is_24h) });
@@ -97,7 +101,7 @@ export async function syncOpeningHours(db: Connection): Promise<HoursResult> {
       if (parsed) result.parsed++;
       else if (opening_hours_raw) result.unparsed++;
       const wanted = parsed ?? [];
-      if (key(wanted) === key(existing.get(location_id) ?? [])) continue;
+      if (fromUsers.has(location_id) || key(wanted) === key(existing.get(location_id) ?? [])) continue;
 
       await db.execute(sql.DELETE_OPENING_HOURS, [location_id]);
       for (const { day, open, close, is24h } of wanted) {

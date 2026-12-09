@@ -4,6 +4,7 @@ import { loadConfig, loadEnvFile } from "../src/config.ts";
 import { connectionOptions } from "../src/db.ts";
 import { explainDbError } from "../src/dbErrors.ts";
 import * as sql from "../src/queries.ts";
+import { describeStatement, readStatements } from "../src/sqlFiles.ts";
 import { checkTables, describeProblems, readColumns } from "../src/schema.ts";
 import { STATION_COLUMNS } from "../src/stationImport.ts";
 
@@ -12,8 +13,17 @@ const API_COLUMNS: Record<string, string[]> = {
   user: ["user_id", "username", "email", "password_hash", "role", "created_at"],
   session: ["token_hash", "user_id", "created_at", "expires_at"],
   ...STATION_COLUMNS,
+  // Reviews and the opening hours they send (GET /api/stations/:id/details, POST /api/stations/:id/reviews).
+  review: ["review_id", "location_id", "user_id", "rating", "comment", "created_at"],
+  opening_hours: ["location_id", "day_of_week", "open_time", "close_time", "is_24h", "review_id", "submission_id"],
+  // The stats page (GET /api/stats).
+  neighborhood: ["neighborhood_id", "name", "population", "population_year"],
+  status_report: ["location_id", "status", "reported_at"],
   // Suggestions (POST /api/places/:id/suggestions, POST /api/submissions) and the moderation queue.
-  submission: ["submission_id", "submitter_id", "moderator_id", "coords", "notes", "status", "location_id", "submitted_at", "reviewed_at"],
+  submission: ["submission_id", "submitter_id", "moderator_id", "coords", "notes", "status", "location_id", "submitted_at", "reviewed_at", "station_kind"],
+  submission_hours: ["submission_id", "day_of_week", "open_time", "close_time", "is_24h"],
+  // Saved stations (GET, PUT and DELETE /api/me/favorites).
+  favorite: ["user_id", "location_id", "saved_at"],
 };
 
 let problems = 0;
@@ -68,6 +78,17 @@ async function main() {
       for (const check of checkTables(await readColumns(connection), API_COLUMNS)) {
         if (check.status === "ok") pass(`${check.table}: ${API_COLUMNS[check.table].length} columns present`);
         for (const { message, hint } of describeProblems([check], API_COLUMNS)) fail(message, hint);
+      }
+
+      // The views the API reads and the triggers that keep the data's rules (server/sql/).
+      console.log("\nViews and triggers (server/sql/, npm run db:objects)");
+      const wanted = [...readStatements("views.sql"), ...readStatements("triggers.sql")].map(describeStatement).filter((what) => what !== null);
+      const [present] = await connection.query<RowDataPacket[]>(sql.VIEWS_AND_TRIGGERS);
+      const have = new Set(present.map((row) => `${row.kind} ${row.name}`));
+      for (const what of wanted) {
+        if (have.has(what)) pass(what);
+        else if (what.startsWith("view")) fail(`${what} is missing`, "The API reads it. Run npm run db:objects.");
+        else fail(`${what} is missing`, "Run npm run db:objects (on RDS, after setting log_bin_trust_function_creators to 1).");
       }
     }
   } finally {

@@ -60,8 +60,10 @@ npm run dev               # http://localhost:3000, restarts when you edit a file
    DATABASE_CA_FILE=certs/rds-global-bundle.pem
    ```
    URL-encode special characters in the password (`@` → `%40`, `#` → `%23`, `/` → `%2F`).
-7. **Run `npm run db:check`.** Every line should show ✓. The table lines turn green once the team's
-   DDL has been run.
+7. **Create the views and triggers:** `npm run db:objects` (see [Views and triggers](#views-and-triggers)).
+   Run it again after `BeanTap.sql`, which drops the database and them with it.
+8. **Run `npm run db:check`.** Every line should show ✓. The table lines turn green once the team's
+   DDL has been run, the view and trigger lines once `db:objects` has.
 
 To keep costs down, stop the database when nobody is working (AWS starts a stopped database
 again after 7 days) and delete it after the semester.
@@ -75,15 +77,42 @@ Every SQL statement the server and its scripts run is in [`src/queries.ts`](src/
 grouped by feature, each with what it does and what its `?` values are. The rest of the code
 imports them from there, so that file is exactly what runs.
 
+### Views and triggers
+
+[`sql/views.sql`](sql/views.sql) and [`sql/triggers.sql`](sql/triggers.sql) add these on top of the
+team's tables. `npm run db:objects` creates or updates them (both files also run as-is in MySQL
+Workbench); `db:check` lists which are missing. The tests create them in the test database too.
+`db:objects` first runs [`sql/schema-changes.sql`](sql/schema-changes.sql), each change only if it's
+missing: `opening_hours.review_id` (BeanTap.sql has it), and, not yet in BeanTap.sql,
+`submission.station_kind`, the `submission_hours` table and `opening_hours.submission_id`.
+
+| Object | What it is | Used by |
+| --- | --- | --- |
+| `active_station` view | `location` joined to `water_station`, active rows only | the station list, the radius search, the Stats totals |
+| `station_status` view | each station's latest report (`ROW_NUMBER()` over `status_report`) | the station list, so pins show a status once reports are saved |
+| `neighborhood_coverage` view | stations, per 10,000 residents and residents per station, by neighborhood (`GROUP BY`) | the Stats page |
+| `pending_submission` view | pending suggestions with their submitter and location | the moderation queue |
+| `submission_before_update` trigger | fills `reviewed_at` when a suggestion is decided; refuses to decide one twice | every write to `submission` |
+| `location_before_insert` trigger | gives a user-suggested spot the neighborhood its point is in | `POST /api/submissions` (the imports place their own, in bulk) |
+| `status_report_after_insert` trigger | three different people reporting a station missing within 30 days take it off the map | status reports, once they're saved |
+
+Views need nothing special. Triggers need `log_bin_trust_function_creators = 1` on RDS (step 3 of
+[Connect to AWS RDS](#connect-to-aws-rds)); without it MySQL refuses them with error 1419 and
+`db:objects` says so. To run the trigger tests locally, set the same variable on your test server
+(`SET GLOBAL log_bin_trust_function_creators = 1;` as root); otherwise those tests skip.
+
 | Table | Columns | Notes |
 | --- | --- | --- |
 | `user` | `user_id` INT AUTO_INCREMENT, `username`, `email`, `password_hash`, `role` ENUM('user','moderator','admin'), `created_at` DATETIME | UNIQUE `username` and `email`. `password_hash` needs VARCHAR(255). Emails are stored lowercase. |
 | `session` | `token_hash` CHAR(64) PK, `user_id` INT, `created_at` DATETIME, `expires_at` DATETIME | Added to BeanTap.sql (not in the Checkpoint 2 report). FK `user_id` → `user` ON DELETE CASCADE. |
 | `location` | `location_id` INT AUTO_INCREMENT, `osm_type`, `osm_id` BIGINT, `name`, `coords` POINT SRID 4326, `address`, `opening_hours_raw`, `source` ENUM('osm','user_submission'), `is_active`, `created_at` DATETIME | Written by `import:osm`. OSM ids are past 2³¹, so `osm_id` must be BIGINT. |
 | `water_station` | `location_id` INT PK, `bottle_filler`, `fountain`, `seasonal` | Written by `import:osm`. |
-| `opening_hours` | `location_id`, `day_of_week`, `open_time`, `close_time`, `is_24h` | Written by `import:osm` (see [Opening hours](#opening-hours)). Only the importer uses it. |
+| `opening_hours` | `location_id`, `day_of_week`, `open_time`, `close_time`, `is_24h`, `review_id`, `submission_id` | Written by `import:osm`, by reviews that send hours, and by approving a suggestion that sent hours (see [Opening hours](#opening-hours)). `review_id` → `review` ON DELETE SET NULL is in BeanTap.sql; `submission_id` → `submission` ON DELETE SET NULL is added by `db:objects`. |
+| `review` | `review_id`, `location_id`, `user_id`, `rating`, `comment`, `created_at` | Written by `POST /api/stations/:id/reviews`, one per user and station. |
 | `neighborhood` | `neighborhood_id`, `name`, `boundary`, `population`, `population_year`, plus `location.neighborhood_id` | Written by `import:neighborhoods`. Only the importers use it. |
-| `submission` | `submission_id`, `submitter_id`, `moderator_id`, `coords`, `notes`, `status`, `location_id`, `submitted_at`, `reviewed_at` | Written by both suggestion endpoints and the moderation queue (see below); `import:osm` reads `status`. Suggested new spots are `location` rows with `source = 'user_submission'` and `is_active = FALSE` until approved. |
+| `submission` | `submission_id`, `submitter_id`, `moderator_id`, `coords`, `notes`, `status`, `location_id`, `submitted_at`, `reviewed_at`, `station_kind` | Written by both suggestion endpoints and the moderation queue (see below); `import:osm` reads `status`. Suggested new spots are `location` rows with `source = 'user_submission'` and `is_active = FALSE` until approved. `station_kind` ENUM('bottle_filler','fountain') is the type the suggester says it is (added by `db:objects`). |
+| `submission_hours` | `submission_id`, `day_of_week`, `open_time`, `close_time`, `is_24h`; PK (`submission_id`, `day_of_week`) | Opening hours sent with a suggestion, waiting with it (a gray-dot place may already have OpenStreetMap hours, one row a day). → `submission` ON DELETE CASCADE. Approving copies them into `opening_hours`. Created by `db:objects`. |
+| `favorite` | `user_id`, `location_id`, `saved_at`; PK (`user_id`, `location_id`) | Saved stations: written by `PUT` and `DELETE /api/me/favorites/:id`. As in BeanTap.sql. |
 
 **Use lowercase table names** (`location`, not `LOCATION`). MySQL on a Mac ignores the case, but
 RDS runs on Linux, where `LOCATION` and `location` are different tables and the API's queries
@@ -153,8 +182,15 @@ A location with some rows is closed on the days that have none. A location with 
 unknown hours (most fountains: treat them as always open). The parser reads the common forms
 (`24/7`, `06:00-23:30`, `Mo-Fr 07:00-19:00; Sa,Su 09:00-17:00`, `Su off`) and skips anything with
 months, sunrise or sunset, two time spans in one day, or comments. Holiday rules (`PH off`) are
-ignored. Each run makes the rows match `opening_hours_raw` again and leaves user-submitted locations'
-rows alone.
+ignored. Each run makes the rows match `opening_hours_raw` again and leaves alone user-submitted
+locations and locations with hours a user sent (a review's, or an approved suggestion's).
+
+**Hours from reviews.** A review can send hours for any days (`POST /api/stations/:id/reviews`):
+each replaces that day's row and points at the review through `review_id`, so the station page can
+say who sent it; rows with no `review_id` came from OpenStreetMap. One review relates to up to seven
+rows. A day the user marks closed is stored as `00:00`–`00:00`, so it stays different from a day nobody
+knows (no row). The sync leaves alone any location with hours from a review, and if a review is
+deleted its hours stay, unattributed, until the next sync.
 
 ## Load neighborhoods from Analyze Boston
 
@@ -236,15 +272,25 @@ Every response is JSON. Errors look like this:
 | --- | --- | --- | --- | --- |
 | GET | `/api/health` | none | none | `200 {"status":"ok","database":"up"}`, or `503` when the database is down |
 | POST | `/api/auth/signup` | none | `{username, email, password, session?}` | `201 {user, token?, expiresAt?}` |
-| POST | `/api/auth/login` | none | `{email, password, session?}` | `200 {user, token?, expiresAt?}` |
+| POST | `/api/auth/login` | none | `{login, password, session?}` (`login` is the username or the email; `email` still works in its place) | `200 {user, token?, expiresAt?}` |
 | POST | `/api/auth/logout` | cookie or Bearer | none | `204` |
 | GET | `/api/me` | required | none | `200 {user}` |
+| GET | `/api/me/reviews` | required | none | `200 {reviews}`: the user's reviews, newest first, each `{id, stationId, stationName, rating, comment, createdAt, hoursDays}` |
+| GET | `/api/me/favorites` | required | none | `200 {favorites}`: the user's saved stations as location ids, newest first (stations no longer on the map are left out) |
+| PUT | `/api/me/favorites/:id` | required | none | `204`: saves the station (again: no change); `404` if it isn't an active station; 300 an hour |
+| DELETE | `/api/me/favorites/:id` | required | none | `204`: unsaves it (also when it wasn't saved) |
 | GET | `/api/stations` | none | none | `200 {stations}`: every active station |
+| GET | `/api/stations/:id/details` | none | none | `200 {hours, reviews}`: the station's opening hours by day (`sentBy` is the user whose review or approved suggestion sent them, null for OpenStreetMap's) and its reviews, newest first |
+| POST | `/api/stations/:id/reviews` | required | `{rating, comment?, hours?}` (`hours`: up to seven `{day, kind: "open", open, close}`, `{day, kind: "24h"}` or `{day, kind: "closed"}`, days 1 = Sunday) | `201 {review, hours}`: adds the user's review of the station, or updates it, and puts the hours on those days; 30 an hour |
+| GET | `/api/stats` | none | none | `200 {stations, population, perTenThousand, neighborhoods, brokenReports}`: station totals, each neighborhood's stations against its population (most per resident first), and the stations reported broken most in the last 30 days |
+| GET | `/api/stations/near?lat=…&lng=…&radius=…` | none | none | `200 {stations}`: stations within `radius` meters (50 to 3,000) of the point, nearest first, each with `meters` |
+| GET | `/api/geocode?q=…&lat=…&lng=…` | none | none | `200 {results}`: up to 5 street addresses in and around Boston from HeiGIT's geocoder (same `ORS_API_KEY` as directions), each `{name, area, lat, lng}`; `503` with `reason: "not_configured"` without a key. Answers are kept for an hour, and each IP gets 120 lookups an hour |
+| GET | `/api/search?q=…&lat=…&lng=…` | none | none | `200 {results}`: up to 8 places and stations whose name has a word starting with each search word (or whose address contains it); of equally good matches, the nearest to `lat`, `lng` (the map's center) first |
 | GET | `/api/places?bbox=west,south,east,north` | none | none | `200 {places, truncated}`: active places in the box that aren't stations (at most 3,000; the box at most 0.2° across) |
-| POST | `/api/places/:id/suggestions` | required | `{notes?}` (up to 500 characters) | `201 {suggestion}`: a pending `submission` for that place |
-| POST | `/api/submissions` | required | `{name, kind, lat, lng, address?, notes?}` (`kind` is `"Bottle filler"` or `"Fountain"`; the point in or near Boston) | `201 {suggestion}`: a new spot, hidden until approved, and its pending `submission` |
+| POST | `/api/places/:id/suggestions` | required | `{kind, notes?, hours?}` (`kind` is `"Bottle filler"` or `"Fountain"`; notes up to 500 characters; `hours` as for reviews) | `201 {suggestion}`: a pending `submission` for that place, with its hours in `submission_hours` |
+| POST | `/api/submissions` | required | `{name, kind, lat, lng, address?, notes?, hours?}` (the point in or near Boston; `hours` as for reviews) | `201 {suggestion}`: a new spot, hidden until approved, and its pending `submission` |
 | GET | `/api/submissions` | moderator or admin | none | `200 {submissions}`: every pending suggestion, oldest first |
-| POST | `/api/submissions/:id/approve` | moderator or admin | `{kind}` | `200 {submission}`: the location becomes a station on the map; `409` if already decided |
+| POST | `/api/submissions/:id/approve` | moderator or admin | `{kind}` | `200 {submission}`: the location becomes a station on the map, and the hours sent with it replace those days' hours; `409` if already decided |
 | POST | `/api/submissions/:id/reject` | moderator or admin | none | `200 {submission}`: a rejected place can be suggested again; a rejected new spot stays hidden |
 | GET | `/api/directions?from=lat,lng&to=<location id>` | none | none | `200 {route}`: a walking route; `503` with `reason: "not_configured"` when there's no `ORS_API_KEY` |
 
@@ -254,7 +300,7 @@ Each station is `{ "id": 51, "name": "Bottle filler at Boston Common", "lat": 42
 
 Each place is `{ "id": 1680, "name": "Frog Pond Café", "lat": 42.3561, "lng": -71.0659, "address": null, "suggested": false }`. `suggested` is true while a suggestion waits for a moderator.
 
-Each pending submission is `{ "id": 7, "submittedAt": "…", "submitter": "walker", "notes": "By the lockers", "lat": 42.3398, "lng": -71.0892, "place": { "id": 6307, "name": "Gym water fountain", "address": null, "isNew": true, "kind": "Bottle filler" } }`. `isNew` is false for a gray-dot place, whose `kind` is null until a moderator picks one when approving.
+Each pending submission is `{ "id": 7, "submittedAt": "…", "submitter": "walker", "notes": "By the lockers", "lat": 42.3398, "lng": -71.0892, "kind": "Bottle filler", "hours": [{ "day": 2, "open": "07:00", "close": "21:00", "is24h": false }], "place": { "id": 6307, "name": "Gym water fountain", "address": null, "isNew": true, "kind": "Bottle filler" } }`. The top-level `kind` and `hours` are what the suggester sent (`kind` is null on suggestions from before the form asked; a closed day opens and closes at `"00:00"`). `place.kind` is the station row's type: `isNew` is false for a gray-dot place, whose `place.kind` is null until a moderator picks one when approving.
 
 A route is `{ "coordinates": [[lng, lat], …], "distance": 420, "duration": 302, "steps": [{ "instruction": "Turn left onto Fenway", "distance": 78 }] }`
 (meters and seconds). It comes from HeiGIT's OpenRouteService (foot-walking) at
@@ -265,9 +311,11 @@ gets 60 routes an hour. Without `ORS_API_KEY` in `.env`, the site's Directions b
 Maps instead.
 
 A suggestion is one `submission` row: `submitter_id` (the signed-in user), `location_id` (the place),
-`coords` (copied from the place), `notes` and `status = 'pending'`. `submission.location_id` is
-UNIQUE in the team's DDL, so each place can be suggested once; approving or rejecting is moderation
-work that isn't built yet. Approving one should add the place's `water_station` row.
+`coords` (copied from the place), `notes`, `station_kind` and `status = 'pending'`, plus a
+`submission_hours` row for each day of hours sent. `submission.location_id` is UNIQUE in the team's
+DDL, so each place can be suggested once. Approving one adds (or updates) the place's
+`water_station` row with the type the moderator chose, and copies its hours into `opening_hours`
+with `submission_id` set, replacing those days' rows.
 
 **Input rules:**
 - Usernames are 3–30 characters: letters, numbers, `.`, `_` or `-`.
@@ -285,7 +333,7 @@ work that isn't built yet. Approving one should add the place's `water_station` 
 | `409` | Username or email already taken; place already suggested or already a station; suggestion already approved or rejected |
 | `413` | Body over 64 KB |
 | `415` | Body isn't JSON (send `Content-Type: application/json`) |
-| `429` | Too many attempts: 10 logins per email or 30 per IP per 15 minutes, 10 sign-ups per IP per hour, 20 suggestions per user per hour (gray dots and new spots together) |
+| `429` | Too many attempts: 10 logins per username or email or 30 per IP per 15 minutes, 10 sign-ups per IP per hour, 20 suggestions per user per hour (gray dots and new spots together) |
 
 ### Try it with curl
 

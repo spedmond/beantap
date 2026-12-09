@@ -22,6 +22,10 @@ let userFeatures = [];
 let userAccuracy = 0;
 let userLat = 0;
 let userHeading = null;
+let searchArea = null;
+let searchMarker = null;
+let onPick = null;
+let pickedMarker = null;
 let routeLine = [];
 let bottomInset = 0;
 const insets = ()=>({
@@ -118,12 +122,42 @@ export function mountMap(slot) {
     });
     map.setPadding(insets());
     element.classList.add('far');
+    map.on('movestart', (event)=>{
+        if (event.originalEvent) movedByHand = true;
+    });
     map.addControl(new AttributionControl({
         compact: true
     }), 'bottom-left');
     map.on('load', ()=>{
         if (map.getLayer('water')) map.setPaintProperty('water', 'fill-color', '#c9e2ec');
         if (map.getLayer('park')) map.setPaintProperty('park', 'fill-color', '#dcebd6');
+        map.addSource('search-area', {
+            type: 'geojson',
+            data: searchAreaData()
+        });
+        map.addLayer({
+            id: 'search-area-fill',
+            type: 'fill',
+            source: 'search-area',
+            paint: {
+                'fill-color': ACCENT,
+                'fill-opacity': 0.08
+            }
+        });
+        map.addLayer({
+            id: 'search-area-line',
+            type: 'line',
+            source: 'search-area',
+            paint: {
+                'line-color': ACCENT,
+                'line-width': 1.5,
+                'line-opacity': 0.6,
+                'line-dasharray': [
+                    3,
+                    2
+                ]
+            }
+        });
         map.addSource('places', {
             type: 'geojson',
             data: {
@@ -281,6 +315,10 @@ export function mountMap(slot) {
         };
         const nearest = hits.sort((a, b)=>distance(a) - distance(b))[0];
         if (nearest) onPlace(Number(nearest.properties.id));
+        else onPick?.({
+            lat: event.lngLat.lat,
+            lng: event.lngLat.lng
+        });
     });
 }
 export function onCameraChange(handler) {
@@ -316,6 +354,102 @@ export function showUserHeading(heading) {
     map.setLayoutProperty('me-dot', 'visibility', heading === null ? 'visible' : 'none');
     map.setLayoutProperty('me-arrow', 'visibility', heading === null ? 'none' : 'visible');
     if (heading !== null) map.setLayoutProperty('me-arrow', 'icon-rotate', heading);
+}
+function circleRing(lat, lng, meters, sides = 64) {
+    const perLng = 111_320 * Math.cos(lat * Math.PI / 180);
+    return Array.from({
+        length: sides + 1
+    }, (_, i)=>{
+        const angle = i / sides * 2 * Math.PI;
+        return [
+            lng + meters * Math.sin(angle) / perLng,
+            lat + meters * Math.cos(angle) / 110_574
+        ];
+    });
+}
+const searchAreaData = ()=>({
+        type: 'FeatureCollection',
+        features: searchArea ? [
+            {
+                type: 'Feature',
+                geometry: {
+                    type: 'Polygon',
+                    coordinates: [
+                        circleRing(searchArea.lat, searchArea.lng, searchArea.radius)
+                    ]
+                },
+                properties: {}
+            }
+        ] : []
+    });
+export function setPicking(handler) {
+    onPick = handler;
+}
+export function showPickedSpot(point, pin) {
+    if (!point) {
+        pickedMarker?.remove();
+        pickedMarker = null;
+        return;
+    }
+    if (!map) return;
+    if (!pickedMarker) {
+        const marker = document.createElement('div');
+        marker.className = 'search-pin picked-pin';
+        marker.innerHTML = pin;
+        pickedMarker = new Marker({
+            element: marker,
+            anchor: 'bottom'
+        });
+    }
+    pickedMarker.setLngLat([
+        point.lng,
+        point.lat
+    ]).addTo(map);
+}
+export function showSearchArea(area, pin) {
+    const same = area && searchArea && area.lat === searchArea.lat && area.lng === searchArea.lng && area.radius === searchArea.radius;
+    if (same || !area && !searchArea) return;
+    searchArea = area;
+    searchMarker?.remove();
+    searchMarker = null;
+    if (area && map) {
+        const element = document.createElement('div');
+        element.className = 'search-pin';
+        element.innerHTML = pin;
+        searchMarker = new Marker({
+            element,
+            anchor: 'bottom'
+        }).setLngLat([
+            area.lng,
+            area.lat
+        ]).addTo(map);
+    }
+    map?.getSource('search-area')?.setData(searchAreaData());
+}
+export function fitSearchArea(padding = {
+    top: 120,
+    bottom: 110,
+    left: 48,
+    right: 80
+}) {
+    if (!map || !searchArea) return;
+    const ring = circleRing(searchArea.lat, searchArea.lng, searchArea.radius);
+    const lngs = ring.map(([lng])=>lng);
+    const lats = ring.map(([, lat])=>lat);
+    map.setPadding(insets());
+    map.fitBounds([
+        [
+            Math.min(...lngs),
+            Math.min(...lats)
+        ],
+        [
+            Math.max(...lngs),
+            Math.max(...lats)
+        ]
+    ], {
+        padding,
+        maxZoom: 17
+    });
 }
 const routeData = ()=>({
         type: 'FeatureCollection',
@@ -358,6 +492,8 @@ export function fitRoute() {
         maxZoom: 17
     });
 }
+let movedByHand = false;
+export const mapMovedByHand = ()=>movedByHand;
 export function flyToUser(lat, lng) {
     map?.flyTo({
         center: [

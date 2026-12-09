@@ -139,6 +139,39 @@ describe("API request checks", () => {
   });
 });
 
+describe("address search", () => {
+  const feature = (name: string, lng: number, lat: number, neighbourhood = "Fenway") =>
+    ({ geometry: { coordinates: [lng, lat] }, properties: { name, label: `${name}, Boston, MA, USA`, neighbourhood, locality: "Boston" } });
+
+  it("looks up addresses around Boston through the geocoder, keeping the key on the server", async () => {
+    const calls: { url: string; auth: string | null }[] = [];
+    const fakeGeocoder: typeof fetch = async (url, init) => {
+      calls.push({ url: String(url), auth: new Headers(init?.headers).get("authorization") });
+      return Response.json({ features: [feature("360 Huntington Avenue", -71.0904, 42.3401), feature("360 Huntington Avenue", -71.0904, 42.3401), feature("Far away", -74.0, 40.7)] });
+    };
+    const app = createApp({ db: deadDb, config: { ...testConfig, orsApiKey: "test-key" }, fetch: fakeGeocoder });
+    const search = async (q: string) => (await (await app.request(`${ORIGIN}/api/geocode?q=${encodeURIComponent(q)}&lat=42.34&lng=-71.09`)).json()) as { results: unknown[] };
+
+    assert.deepEqual((await search("360 Huntington")).results, [{ name: "360 Huntington Avenue", area: "Fenway, Boston", lat: 42.3401, lng: -71.0904 }]);
+    const url = new URL(calls[0].url);
+    assert.equal(url.origin + url.pathname, "https://api.heigit.org/pelias/v1/search");
+    assert.equal(url.searchParams.get("text"), "360 Huntington");
+    assert.equal(url.searchParams.get("focus.point.lat"), "42.3400");
+    assert.equal(calls[0].auth, "test-key");
+    await search("360 huntington"); // the same search again: answered from memory
+    assert.equal(calls.length, 1);
+    assert.deepEqual((await search("36")).results, []); // too short to look up
+    assert.equal(calls.length, 1);
+  });
+
+  it("says address search isn't set up when there's no key", async () => {
+    const app = createApp({ db: deadDb, config: testConfig });
+    const res = await app.request(`${ORIGIN}/api/geocode?q=360%20Huntington`);
+    assert.equal(res.status, 503);
+    assert.equal(((await res.json()) as { reason: string }).reason, "not_configured");
+  });
+});
+
 describe("directions without a routing key", () => {
   it("says directions aren't set up, so the site can link to Google Maps instead", async () => {
     const app = createApp({ db: deadDb, config: testConfig });

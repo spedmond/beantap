@@ -7,6 +7,7 @@ import { assignNeighborhoods, importNeighborhoods, type Neighborhood } from "../
 import { syncOpeningHours } from "../src/openingHours.ts";
 import { importPlaces } from "../src/placeImport.ts";
 import type { PlaceSummary } from "../src/routes/places.ts";
+import type { SearchHit } from "../src/routes/search.ts";
 import type { Place, Station } from "../src/osm.ts";
 import type { StationSummary } from "../src/routes/stations.ts";
 import { readColumns } from "../src/schema.ts";
@@ -135,7 +136,7 @@ describe("OSM import", { skip }, () => {
     const { id, ...pond } = stations.find((s) => s.name === "Bottle filler at Jamaica Pond")!;
     assert.equal(typeof id, "number");
     assert.deepEqual(pond, {
-      name: "Bottle filler at Jamaica Pond", lat: 42.3163, lng: -71.1213, bottleFiller: true, fountain: true, seasonal: true,
+      name: "Bottle filler at Jamaica Pond", lat: 42.3163, lng: -71.1213, bottleFiller: true, fountain: true, seasonal: true, status: null,
     });
   });
 });
@@ -359,7 +360,7 @@ describe("places on the map and suggestions", { skip }, () => {
   });
 
   it("records a suggestion as a pending submission for that place", async () => {
-    const res = await suggest(cafe, { notes: " Bottle filler by the door " }, cookie);
+    const res = await suggest(cafe, { kind: "Bottle filler", notes: " Bottle filler by the door " }, cookie);
     assert.equal(res.status, 201);
     const [row] = await rows(`
       SELECT s.status, s.notes, s.location_id, u.username, ST_Latitude(s.coords) AS lat
@@ -393,10 +394,35 @@ describe("places on the map and suggestions", { skip }, () => {
     assert.equal(calls.length, 1);
   });
 
+  it("searches places and stations by name or address, best match first", async () => {
+    const search = async (query: string) =>
+      ((await (await app.request(`${ORIGIN}/api/search?${query}`)).json()) as { results: SearchHit[] }).results;
+    assert.deepEqual((await search("q=bean")).map((hit) => hit.id), [cafe]);
+    assert.deepEqual((await search("q=CITY%20HALL")).map((hit) => hit.name), ["Bean There"]); // its address
+    assert.deepEqual((await search("q=fountain%2019")).map((hit) => [hit.id, hit.isStation]), [[fountainId, true]]);
+    assert.deepEqual(await search("q=ere"), []); // words match from their start
+    assert.deepEqual(await search("q=%25"), []); // % is a character, not a wildcard
+    assert.deepEqual(await search("q=b"), []); // too short to search
+    assert.deepEqual((await search("q=far%20lib&lat=42.36&lng=-71.06")).map((hit) => hit.name), ["Far Library"]); // every word
+  });
+
+  it("finds the stations within a radius of a point, nearest first", async () => {
+    const near = (query: string) => app.request(`${ORIGIN}/api/stations/near?${query}`);
+    const res = await near("lat=42.3605&lng=-71.059&radius=100"); // at Bean There
+    assert.equal(res.status, 200);
+    const { stations } = (await res.json()) as { stations: (StationSummary & { meters: number })[] };
+    assert.deepEqual(stations.map((s) => s.id), [fountainId]);
+    assert.ok(stations[0].meters > 40 && stations[0].meters < 50, `about 45 m, got ${stations[0].meters}`);
+    assert.deepEqual(((await (await near("lat=42.35&lng=-71.07&radius=500")).json()) as { stations: unknown[] }).stations, []);
+    for (const query of ["lat=42.36&lng=-71.06&radius=10", "lat=42.36&lng=-71.06&radius=5000", "lat=40.71&lng=-74&radius=500", "lat=x&lng=y&radius=100", "lat=42.36&lng=-71.06&radius=99.5"]) {
+      assert.equal((await near(query)).status, 400, query);
+    }
+  });
+
   it("takes one suggestion per place, and none for stations or unknown places", async () => {
-    assert.equal((await suggest(cafe, {}, cookie)).status, 409);
-    assert.equal((await suggest(fountainId, {}, cookie)).status, 409);
-    assert.equal((await suggest(999_999, {}, cookie)).status, 404);
-    assert.equal((await suggest(cafe, { notes: "x".repeat(501) }, cookie)).status, 400);
+    assert.equal((await suggest(cafe, { kind: "Bottle filler" }, cookie)).status, 409);
+    assert.equal((await suggest(fountainId, { kind: "Bottle filler" }, cookie)).status, 409);
+    assert.equal((await suggest(999_999, { kind: "Bottle filler" }, cookie)).status, 404);
+    assert.equal((await suggest(cafe, { kind: "Bottle filler", notes: "x".repeat(501) }, cookie)).status, 400);
   });
 });

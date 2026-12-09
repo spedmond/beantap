@@ -72,6 +72,12 @@ let userFeatures: object[] = [];
 let userAccuracy = 0;
 let userLat = 0;
 let userHeading: number | null = null;
+/** The search bar's circle: stations within `radius` meters of a place. */
+let searchArea: { lat: number; lng: number; radius: number } | null = null;
+let searchMarker: any = null;
+/** "Suggest a location": a tap on the map (not on a gray dot) picks the spot. */
+let onPick: ((point: { lat: number; lng: number }) => void) | null = null;
+let pickedMarker: any = null;
 let routeLine: [number, number][] = [];
 /** How much of the map's bottom edge the phone's bottom sheet covers (0 on wider screens). */
 let bottomInset = 0;
@@ -134,11 +140,23 @@ export function mountMap(slot: Element) {
   });
   map.setPadding(insets());
   element.classList.add('far');
+  // A drag, scroll or pinch (not our own flyTo calls, which have no originalEvent).
+  map.on('movestart', (event: { originalEvent?: Event }) => { if (event.originalEvent) movedByHand = true; });
+  // MapLibre's compact credit: it opens when the map loads and folds into its (i) once the map is
+  // dragged; the (i) opens it again.
   map.addControl(new AttributionControl({ compact: true }), 'bottom-left');
   map.on('load', () => {
     // Positron is gray throughout; tint water and parks toward the app's blues and greens.
     if (map.getLayer('water')) map.setPaintProperty('water', 'fill-color', '#c9e2ec');
     if (map.getLayer('park')) map.setPaintProperty('park', 'fill-color', '#dcebd6');
+
+    // The search bar's radius, under everything else.
+    map.addSource('search-area', { type: 'geojson', data: searchAreaData() });
+    map.addLayer({ id: 'search-area-fill', type: 'fill', source: 'search-area', paint: { 'fill-color': ACCENT, 'fill-opacity': 0.08 } });
+    map.addLayer({
+      id: 'search-area-line', type: 'line', source: 'search-area',
+      paint: { 'line-color': ACCENT, 'line-width': 1.5, 'line-opacity': 0.6, 'line-dasharray': [3, 2] },
+    });
 
     // Thousands of places would be too many HTML markers, so MapLibre draws them as a circle layer.
     map.addSource('places', { type: 'geojson', data: { type: 'FeatureCollection', features: placeFeatures } });
@@ -217,6 +235,7 @@ export function mountMap(slot: Element) {
     };
     const nearest = hits.sort((a: any, b: any) => distance(a) - distance(b))[0];
     if (nearest) onPlace(Number(nearest.properties.id));
+    else onPick?.({ lat: event.lngLat.lat, lng: event.lngLat.lng });
   });
 }
 
@@ -250,6 +269,76 @@ export function showUserHeading(heading: number | null) {
   if (heading !== null) map.setLayoutProperty('me-arrow', 'icon-rotate', heading);
 }
 
+/** A circle `meters` around a point, as a polygon (64 sides is smooth at any zoom). [lng, lat] like GeoJSON. */
+function circleRing(lat: number, lng: number, meters: number, sides = 64): [number, number][] {
+  const perLng = 111_320 * Math.cos((lat * Math.PI) / 180);
+  return Array.from({ length: sides + 1 }, (_, i) => {
+    const angle = (i / sides) * 2 * Math.PI;
+    return [lng + (meters * Math.sin(angle)) / perLng, lat + (meters * Math.cos(angle)) / 110_574];
+  });
+}
+
+const searchAreaData = () => ({
+  type: 'FeatureCollection',
+  features: searchArea
+    ? [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [circleRing(searchArea.lat, searchArea.lng, searchArea.radius)] }, properties: {} }]
+    : [],
+});
+
+/**
+ * Picking a spot for a suggestion: while `handler` is set, a tap on the map (not on a gray dot)
+ * calls it with the point. Null ends picking.
+ */
+export function setPicking(handler: ((point: { lat: number; lng: number }) => void) | null) {
+  onPick = handler;
+}
+
+/** Marks the picked spot with `pin` (our own SVG, its tip on the point), or clears it with null. */
+export function showPickedSpot(point: { lat: number; lng: number } | null, pin: string) {
+  if (!point) {
+    pickedMarker?.remove();
+    pickedMarker = null;
+    return;
+  }
+  if (!map) return;
+  if (!pickedMarker) {
+    const marker = document.createElement('div');
+    marker.className = 'search-pin picked-pin';
+    marker.innerHTML = pin;
+    pickedMarker = new Marker({ element: marker, anchor: 'bottom' });
+  }
+  pickedMarker.setLngLat([point.lng, point.lat]).addTo(map);
+}
+
+/** Draws the search radius with a pin (`pin`, our own SVG) at its center, or clears it with null. */
+export function showSearchArea(area: { lat: number; lng: number; radius: number } | null, pin: string) {
+  const same = area && searchArea && area.lat === searchArea.lat && area.lng === searchArea.lng && area.radius === searchArea.radius;
+  if (same || (!area && !searchArea)) return;
+  searchArea = area;
+  searchMarker?.remove();
+  searchMarker = null;
+  if (area && map) {
+    const element = document.createElement('div');
+    element.className = 'search-pin';
+    element.innerHTML = pin;
+    searchMarker = new Marker({ element, anchor: 'bottom' }).setLngLat([area.lng, area.lat]).addTo(map);
+  }
+  map?.getSource('search-area')?.setData(searchAreaData());
+}
+
+/** Room along each edge of the map, in pixels, that buttons cover. */
+export type EdgePadding = { top: number; bottom: number; left: number; right: number };
+
+/** Fits the search circle in the part of the map that `padding` leaves clear of the buttons. */
+export function fitSearchArea(padding: EdgePadding = { top: 120, bottom: 110, left: 48, right: 80 }) {
+  if (!map || !searchArea) return;
+  const ring = circleRing(searchArea.lat, searchArea.lng, searchArea.radius);
+  const lngs = ring.map(([lng]) => lng);
+  const lats = ring.map(([, lat]) => lat);
+  map.setPadding(insets());
+  map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], { padding, maxZoom: 17 });
+}
+
 const routeData = () => ({
   type: 'FeatureCollection',
   features: routeLine.length ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: routeLine }, properties: {} }] : [],
@@ -271,6 +360,10 @@ export function fitRoute() {
     padding: { top: 120, bottom: 110, left: 48, right: 80 }, maxZoom: 17, // clear of the buttons and credit
   });
 }
+
+let movedByHand = false;
+/** Whether the visitor has moved the map themselves since the page loaded. */
+export const mapMovedByHand = () => movedByHand;
 
 /** Flies to the visitor and straightens the map: north up, no tilt. */
 export function flyToUser(lat: number, lng: number) {

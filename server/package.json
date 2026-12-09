@@ -10,6 +10,7 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "db:check": "tsx scripts/db-check.ts",
+    "db:objects": "tsx scripts/db-objects.ts",
     "import:osm": "tsx scripts/import-osm.ts",
     "import:neighborhoods": "tsx scripts/import-neighborhoods.ts",
     "import:places": "tsx scripts/import-places.ts",

@@ -4,7 +4,7 @@ import type { Pool } from "mysql2/promise";
 import { z } from "zod";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/password.ts";
 import { createSession, deleteSession, SESSION_DAYS } from "../auth/sessions.ts";
-import { findTaken, findUserByEmail, insertUser, type User } from "../auth/users.ts";
+import { findTaken, findUserForLogin, insertUser, type User } from "../auth/users.ts";
 import type { Config } from "../config.ts";
 import { clientIp, jsonError, readJson, SESSION_COOKIE, type AppEnv } from "../http.ts";
 import type { RateLimiter } from "../rateLimit.ts";
@@ -32,11 +32,22 @@ const Signup = z.object({
   session: SessionMode,
 });
 
-const Login = z.object({
-  email: Email,
-  password: z.string({ error: "Enter your password." }).min(1, { error: "Enter your password." }).max(128),
-  session: SessionMode,
-});
+/** A username or an email address. */
+const LoginName = z
+  .string({ error: "Enter your username or email." })
+  .trim()
+  .min(1, { error: "Enter your username or email." })
+  .max(254, { error: "That’s too long for a username or email." });
+
+// `login` takes a username or an email; `email` still works for clients sent before usernames could log in.
+const Login = z
+  .object({
+    login: LoginName.optional(),
+    email: LoginName.optional(),
+    password: z.string({ error: "Enter your password." }).min(1, { error: "Enter your password." }).max(128),
+    session: SessionMode,
+  })
+  .refine((body) => body.login ?? body.email, { error: "Enter your username or email.", path: ["login"] });
 
 const FIFTEEN_MINUTES = 15 * 60;
 const ONE_HOUR = 60 * 60;
@@ -90,18 +101,19 @@ export function authRoutes({ db, config, limiter }: { db: Pool; config: Config; 
   routes.post("/login", async (c) => {
     const body = await readJson(c, Login);
     if (body instanceof Response) return body;
+    const login = (body.login ?? body.email)!;
     const ip = clientIp(c, config.trustProxy);
-    if (!limiter.hit(`login:ip:${ip}`, 30, FIFTEEN_MINUTES) || !limiter.hit(`login:email:${body.email}`, 10, FIFTEEN_MINUTES)) {
+    if (!limiter.hit(`login:ip:${ip}`, 30, FIFTEEN_MINUTES) || !limiter.hit(`login:name:${login.toLowerCase()}`, 10, FIFTEEN_MINUTES)) {
       return tooMany(c);
     }
 
-    const found = await findUserByEmail(db, body.email);
+    const found = await findUserForLogin(db, login);
     if (!found) {
       await burnPasswordCheck(body.password);
-      return jsonError(c, 401, "Email or password is incorrect.");
+      return jsonError(c, 401, "Incorrect username, email or password.");
     }
     if (!(await verifyPassword(body.password, found.passwordHash))) {
-      return jsonError(c, 401, "Email or password is incorrect.");
+      return jsonError(c, 401, "Incorrect username, email or password.");
     }
     const { passwordHash: _, ...user } = found;
     return startSession(c, user, body.session, 200);

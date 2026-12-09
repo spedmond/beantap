@@ -28,8 +28,9 @@ export function toUser(row: UserRow): User {
   return { id: row.user_id, username: row.username, email: row.email, role: row.role, createdAt: row.created_at };
 }
 
-export async function findUserByEmail(db: Pool, email: string): Promise<(User & { passwordHash: string }) | null> {
-  const [rows] = await db.execute<UserWithHashRow[]>(sql.USER_WITH_PASSWORD_BY_EMAIL, [email]);
+/** The account a login name belongs to: an email (any case) or a username. */
+export async function findUserForLogin(db: Pool, login: string): Promise<(User & { passwordHash: string }) | null> {
+  const [rows] = await db.execute<UserWithHashRow[]>(sql.USER_WITH_PASSWORD_BY_LOGIN, [login.toLowerCase(), login]);
   return rows[0] ? { ...toUser(rows[0]), passwordHash: rows[0].password_hash } : null;
 }
 

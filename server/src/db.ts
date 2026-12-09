@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import mysql, { type ConnectionOptions, type Pool } from "mysql2/promise";
+import mysql, { type ConnectionOptions, type Pool, type PoolConnection } from "mysql2/promise";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -38,4 +38,20 @@ export function connectionOptions(databaseUrl: string, caFile?: string): Connect
 /** One connection pool for the whole server. */
 export function createDbPool(databaseUrl: string, caFile?: string): Pool {
   return mysql.createPool({ ...connectionOptions(databaseUrl, caFile), connectionLimit: 10 });
+}
+
+/** Runs `work` in a transaction on one connection: all of it is written, or none. */
+export async function inTransaction<T>(db: Pool, work: (connection: PoolConnection) => Promise<T>): Promise<T> {
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const result = await work(connection);
+    await connection.commit();
+    return result;
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 }

@@ -73,6 +73,14 @@ describe("accounts and sessions", { skip }, () => {
     assert.equal((await me({ authorization: `Bearer ${body.token}` })).status, 200);
   });
 
+  it("logs in with the username instead of the email, in any case", async () => {
+    const res = await postJson(app, "/api/auth/login", { login: "ALICE", password: alice.password });
+    assert.equal(res.status, 200);
+    assert.equal(((await res.json()) as AuthBody).user.email, "alice@example.com");
+    assert.equal((await postJson(app, "/api/auth/login", { login: " Alice@Example.com ", password: alice.password })).status, 200);
+    assert.equal((await postJson(app, "/api/auth/login", { password: alice.password })).status, 400);
+  });
+
   it("gives the same answer for a wrong password and an unknown email", async () => {
     const wrong = await postJson(app, "/api/auth/login", { email: "alice@example.com", password: "nope-nope" });
     const unknown = await postJson(app, "/api/auth/login", { email: "nobody@example.com", password: "nope-nope" });

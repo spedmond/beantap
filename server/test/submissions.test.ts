@@ -5,6 +5,7 @@ import type { Pool, PoolConnection, RowDataPacket } from "mysql2/promise";
 import { createApp } from "../src/app.ts";
 import { setRole } from "../src/auth/users.ts";
 import type { Place, Station } from "../src/osm.ts";
+import { syncOpeningHours } from "../src/openingHours.ts";
 import { importPlaces } from "../src/placeImport.ts";
 import type { PlaceSummary } from "../src/routes/places.ts";
 import type { StationSummary } from "../src/routes/stations.ts";
@@ -35,6 +36,9 @@ describe("suggestions and the moderation queue", { skip }, () => {
   const decide = (id: number, decision: "approve" | "reject", body: object, cookie: string) =>
     postJson(app, `/api/submissions/${id}/${decision}`, body, { cookie });
   const stationsNow = async () => ((await (await app.request(`${ORIGIN}/api/stations`)).json()) as { stations: StationSummary[] }).stations;
+  const suggestPlace = (id: number, body: object, cookie?: string) => postJson(app, `/api/places/${id}/suggestions`, body, cookie ? { cookie } : {});
+  // Sunday closed, Monday 7 AM to 9 PM, Saturday open all day.
+  const someHours = [{ day: 1, kind: "closed" }, { day: 2, kind: "open", open: "07:00", close: "21:00" }, { day: 7, kind: "24h" }];
 
   before(async () => {
     pool = await resetTestDatabase("auth-tables.sql", "station-tables.sql");
@@ -78,26 +82,58 @@ describe("suggestions and the moderation queue", { skip }, () => {
     assert.ok(!(await stationsNow()).some((s) => s.name === "Gym water fountain"), "not on the map until approved");
   });
 
+  it("keeps a new spot's type and the opening hours sent with it, waiting with the suggestion", async () => {
+    const res = await suggestSpot({ ...spot, name: "Pool fountain", kind: "Fountain", hours: someHours }, user);
+    assert.equal(res.status, 201);
+    const { suggestion } = (await res.json()) as { suggestion: { id: number; locationId: number } };
+    const [row] = await rows(`SELECT station_kind FROM submission WHERE submission_id = ${suggestion.id}`);
+    assert.equal(row.station_kind, "fountain");
+    const hours = await rows(`SELECT day_of_week, TIME_FORMAT(open_time, '%H:%i') AS open, TIME_FORMAT(close_time, '%H:%i') AS close, is_24h
+                                FROM submission_hours WHERE submission_id = ${suggestion.id} ORDER BY day_of_week`);
+    assert.deepEqual(hours.map((h) => ({ ...h })), [
+      { day_of_week: 1, open: "00:00", close: "00:00", is_24h: 0 },
+      { day_of_week: 2, open: "07:00", close: "21:00", is_24h: 0 },
+      { day_of_week: 7, open: null, close: null, is_24h: 1 },
+    ]);
+    assert.equal((await rows(`SELECT COUNT(*) AS n FROM opening_hours WHERE location_id = ${suggestion.locationId}`))[0].n, 0, "not in opening_hours until approved");
+    await db.query(`DELETE FROM submission WHERE submission_id = ${suggestion.id}`); // its hours go with it (ON DELETE CASCADE)
+    assert.equal((await rows(`SELECT COUNT(*) AS n FROM submission_hours WHERE submission_id = ${suggestion.id}`))[0].n, 0);
+    await db.query(`DELETE FROM location WHERE location_id = ${suggestion.locationId}`);
+  });
+
   it("checks the pin is in Boston and the form is filled in", async () => {
     assert.equal((await suggestSpot({ ...spot, lat: 40.7128, lng: -74.006 }, user)).status, 400); // New York
     assert.equal((await suggestSpot({ ...spot, name: " " }, user)).status, 400);
     assert.equal((await suggestSpot({ ...spot, kind: "Ice machine" }, user)).status, 400);
     assert.equal((await suggestSpot({ ...spot, notes: "x".repeat(501) }, user)).status, 400);
     assert.equal((await suggestSpot({ name: "No pin", kind: "Fountain" }, user)).status, 400);
+    assert.equal((await suggestSpot({ ...spot, hours: [{ day: 2, kind: "open", open: "7am", close: "21:00" }] }, user)).status, 400);
+    assert.equal((await suggestSpot({ ...spot, hours: [{ day: 2, kind: "24h" }, { day: 2, kind: "closed" }] }, user)).status, 400); // a day twice
+  });
+
+  it("needs a place suggestion to say what type of station it is", async () => {
+    assert.equal((await suggestPlace(cafe, { notes: "Filler by the door" }, user)).status, 400);
+    assert.equal((await suggestPlace(cafe, { kind: "Ice machine" }, user)).status, 400);
   });
 
   it("shows the queue, oldest first, to moderators and admins only", async () => {
-    assert.equal((await postJson(app, `/api/places/${cafe}/suggestions`, { notes: "Filler by the door" }, { cookie: user })).status, 201);
+    assert.equal((await suggestPlace(cafe, { kind: "Bottle filler", notes: "Filler by the door", hours: someHours }, user)).status, 201);
     assert.equal((await queue()).status, 401);
     assert.equal((await queue(user)).status, 403);
     const res = await queue(admin);
     assert.equal(res.status, 200);
     const { submissions } = (await res.json()) as { submissions: PendingSubmission[] };
-    assert.deepEqual(submissions.map((s) => [s.submitter, s.place?.name, s.place?.isNew, s.place?.kind]), [
-      ["walker", "Gym water fountain", true, "Bottle filler"],
-      ["walker", "Bean There", false, null],
+    assert.deepEqual(submissions.map((s) => [s.submitter, s.place?.name, s.place?.isNew, s.kind, s.place?.kind]), [
+      ["walker", "Gym water fountain", true, "Bottle filler", "Bottle filler"],
+      ["walker", "Bean There", false, "Bottle filler", null], // what they said, and no station row yet
     ]);
     assert.equal(submissions[1].notes, "Filler by the door");
+    assert.deepEqual(submissions[0].hours, []);
+    assert.deepEqual(submissions[1].hours, [
+      { day: 1, open: "00:00", close: "00:00", is24h: false },
+      { day: 2, open: "07:00", close: "21:00", is24h: false },
+      { day: 7, open: null, close: null, is24h: true },
+    ]);
   });
 
   it("puts an approved spot on the map, with the type the moderator chose", async () => {
@@ -116,10 +152,22 @@ describe("suggestions and the moderation queue", { skip }, () => {
     assert.equal((await decide(999_999, "reject", {}, admin)).status, 404);
   });
 
-  it("turns an approved place from a gray dot into a station", async () => {
+  it("turns an approved place from a gray dot into a station, with the hours sent in place of those days'", async () => {
+    // OpenStreetMap's hours for the place: Monday and Tuesday 6 AM to 6 PM.
+    await db.query(`INSERT INTO opening_hours (location_id, day_of_week, open_time, close_time, is_24h) VALUES (${cafe}, 2, '06:00', '18:00', 0), (${cafe}, 3, '06:00', '18:00', 0)`);
     const { submissions } = (await (await queue(admin)).json()) as { submissions: PendingSubmission[] };
     assert.equal(submissions.length, 1);
     assert.equal((await decide(submissions[0].id, "approve", { kind: "Bottle filler" }, admin)).status, 200);
+    const details = (await (await app.request(`${ORIGIN}/api/stations/${cafe}/details`)).json()) as { hours: { day: number; open: string | null; is24h: boolean; sentBy: string | null }[] };
+    assert.deepEqual(details.hours.map((h) => [h.day, h.open, h.is24h, h.sentBy]), [
+      [1, "00:00", false, "walker"],
+      [2, "07:00", false, "walker"], // the suggestion's Monday, not OpenStreetMap's
+      [3, "06:00", false, null],
+      [7, null, true, "walker"],
+    ]);
+    // The import's hours sync leaves a location with suggested hours alone.
+    await syncOpeningHours(db);
+    assert.equal((await rows(`SELECT COUNT(*) AS n FROM opening_hours WHERE location_id = ${cafe} AND submission_id IS NOT NULL`))[0].n, 3);
     assert.ok((await stationsNow()).some((s) => s.id === cafe && s.bottleFiller));
     const dots = (await (await app.request(`${ORIGIN}/api/places?bbox=-71.07,42.355,-71.05,42.365`)).json()) as { places: PlaceSummary[] };
     assert.ok(!dots.places.some((p) => p.id === cafe));
@@ -130,7 +178,7 @@ describe("suggestions and the moderation queue", { skip }, () => {
 
   it("keeps a rejected spot hidden, and lets a rejected place be suggested again", async () => {
     await suggestSpot({ ...spot, name: "Not a fountain" }, user);
-    await postJson(app, `/api/places/${library}/suggestions`, {}, { cookie: user });
+    await suggestPlace(library, { kind: "Fountain" }, user);
     const { submissions } = (await (await queue(admin)).json()) as { submissions: PendingSubmission[] };
     for (const s of submissions) assert.equal((await decide(s.id, "reject", {}, admin)).status, 200);
     assert.deepEqual((await (await queue(admin)).json()) as object, { submissions: [] });
@@ -138,6 +186,6 @@ describe("suggestions and the moderation queue", { skip }, () => {
     const [hidden] = await rows(`SELECT l.is_active, s.status FROM submission s JOIN location l ON l.location_id = s.location_id WHERE l.name = 'Not a fountain'`);
     assert.deepEqual({ ...hidden }, { is_active: 0, status: "rejected" });
     assert.ok(!(await stationsNow()).some((s) => s.name === "Not a fountain"));
-    assert.equal((await postJson(app, `/api/places/${library}/suggestions`, {}, { cookie: user })).status, 201);
+    assert.equal((await suggestPlace(library, { kind: "Fountain" }, user)).status, 201);
   });
 });
